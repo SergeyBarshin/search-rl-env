@@ -49,6 +49,18 @@ def build_table(path: Path, table: dict) -> None:
         connection.executemany(f"INSERT INTO source_table VALUES ({placeholders})", values)
 
 
+def load_wikitables(archive: ZipFile, table_id: str) -> tuple[dict, list[dict]]:
+    prefix = f"WikiTables-WithLinks-{ARCHIVE_REVISION}"
+    table = json.loads(archive.read(f"{prefix}/tables_tok/{table_id}.json"))
+    passages = json.loads(archive.read(f"{prefix}/request_tok/{table_id}.json"))
+    documents = [
+        {"doc_id": key, "title": unquote(key.removeprefix("/wiki/")).replace("_", " "),
+         "text": value}
+        for key, value in passages.items() if value.strip()
+    ]
+    return table, documents
+
+
 def find_evidence(
     store: SearchStore, task_id: str, query: str, reference: dict
 ) -> dict:
@@ -142,7 +154,6 @@ async def verify(args: argparse.Namespace) -> None:
     visible = Counter()
     with ZipFile(args.tables_archive) as archive, TemporaryDirectory() as temporary:
         root = Path(temporary)
-        prefix = f"WikiTables-WithLinks-{ARCHIVE_REVISION}"
         for task in tasks:
             task_id, table_id = task["task_id"], task["source_table_id"]
             reference = references[task_id]
@@ -152,19 +163,10 @@ async def verify(args: argparse.Namespace) -> None:
             else:
                 stem = root / task_id
                 db_path = stem.with_suffix(".db")
-                table = json.loads(archive.read(f"{prefix}/tables_tok/{table_id}.json"))
+                table, docs = load_wikitables(archive, table_id)
                 assert table["url"] == reference["source_table_url"], task_id
                 build_table(db_path, table)
                 db_revision = digest_file(db_path)
-                passages = json.loads(archive.read(f"{prefix}/request_tok/{table_id}.json"))
-                docs = [
-                    {
-                        "doc_id": key,
-                        "title": unquote(key.removeprefix("/wiki/")).replace("_", " "),
-                        "text": value,
-                    }
-                    for key, value in passages.items() if value.strip()
-                ]
 
             source = root / f"{task_id}.jsonl"
             with source.open("w", encoding="utf-8") as file:
