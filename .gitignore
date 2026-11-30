@@ -13,16 +13,20 @@ __pycache__/
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
+dist/
+build/
+*.egg-info/
 
 # Datasets, indexes, models, and experiment outputs
-data/
-indexes/
-models/
-checkpoints/
-runs/
-logs/
-mlflow/
-mlruns/
+/data/
+/indexes/
+/models/
+/checkpoints/
+/runs/
+/outputs/
+/logs/
+/mlflow/
+/mlruns/
 *.db
 *.sqlite
 *.sqlite3
