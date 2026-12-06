@@ -1,0 +1,32 @@
+{
+  "panel": "official830",
+  "queries": 830,
+  "tasks": 830,
+  "query_sha256": "de9a6fcb0644d435501f6c7fd0b718dbb66ce49216f2dffcaaf4df1186130295",
+  "index_revision": "8e5bd02c16cb42e2a61975a093fce019a2ab8b43aefe26f1c30796929fa3581d",
+  "model": "qwen/qwen3-embedding-8b",
+  "query_prefix": "Instruct: Given a web search query, retrieve relevant passages that answer the query\nQuery:",
+  "unit": "document",
+  "qrels": "evidence",
+  "embedding_cost_usd": 0.00142553,
+  "evidence_metrics": {
+    "recall_5": 0.150301823343992,
+    "hit_5": 0.4843373493975904,
+    "recall_10": 0.2073481906313232,
+    "hit_10": 0.5783132530120482,
+    "recall_100": 0.48508985659588066,
+    "hit_100": 0.8795180722891566,
+    "recall_1000": 0.7729736695700551,
+    "hit_1000": 0.9903614457831326,
+    "ndcg_10": 0.20750700430451127
+  },
+  "gold_qrels_sha256": "b875af4a745712bee7a94f464ed989232f8c77977c31824428470e11dcb28c73",
+  "evidence_qrels_sha256": "a6f594975be57339de9e4e9f67f13c044f647feda77c0b84c45a1581e3041bd1",
+  "gold_metrics": {
+    "recall_5": 0.1915131956397017,
+    "recall_100": 0.561832090265825,
+    "recall_1000": 0.83559475999235,
+    "ndcg_10": 0.1948280740162064
+  },
+  "mlflow_run_id": "5bf2f719cd07466dad8919dc14688c96"
+}

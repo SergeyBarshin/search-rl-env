@@ -22,6 +22,7 @@ ORDERS = [
 
 
 class MockSql:
+    dialect = "sqlite"
     schema = ORDERS_SCHEMA
 
     def __init__(self, *, max_rows: int = 100, max_vm_steps: int = 100_000):

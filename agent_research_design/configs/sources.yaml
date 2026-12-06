@@ -1,0 +1,84 @@
+spec_version: "0.1"
+status: candidate_sources_requires_local_audit
+created_on: "2026-11-30"
+
+bird:
+  role: source_worlds
+  official_home: https://bird-bench.github.io/
+  archive_url: https://bird-bench.oss-cn-beijing.aliyuncs.com/train.zip
+  upstream_revision: null  # Fill after acquisition; retain immutable bytes.
+  archive_sha256: null
+  license: CC-BY-SA-4.0
+  original_questions_visible_to_teacher: false
+  original_gold_sql_visible_to_teacher: false
+  adaptation_db_ids:
+    - craftbeer
+    - books
+    - retail_world
+    - bike_share_1
+    - movie_platform
+    - sales_in_weather
+  development_db_ids:
+    - mondial_geo
+    - retail_complains
+  inclusion_requires:
+    - integrity_check
+    - source_lineage_recorded
+    - contamination_audit_passed
+    - tool_access_verified
+
+sec:
+  role: text_and_hybrid_source_worlds
+  forms: [10-K]
+  fiscal_years: [2022, 2023, 2024, 2025]
+  filings_per_company_target: 4
+  amendments_policy: original_selected_accession_only
+  raw_companyfacts_may_contain_other_years: true
+  actor_visible_facts: selected_accessions_and_verified_periods_only
+  submissions_url_template: https://data.sec.gov/submissions/CIK{cik10}.json
+  companyfacts_url_template: https://data.sec.gov/api/xbrl/companyfacts/CIK{cik10}.json
+  reuse_policy: https://www.sec.gov/files/about/webmaster-faq.htm
+  user_agent_contact: null  # Resolve the owner's actual email; do not fabricate.
+  global_requests_per_second: 2
+  max_concurrency: 2
+  respect_retry_after: true
+  initial_smoke_tickers: [AAPL, MSFT, WMT, TGT]
+  adaptation_tickers: [AAPL, MSFT, ADBE, CRM, WMT, TGT, COST, HD, CAT, DE, HON, UPS, KO, PEP, PG, MDLZ]
+  development_tickers: [CSCO, LOW, FDX, CL]
+  sealed_control_tickers: [ORCL, BBY, MMM, KHC]
+  resolve_cik_from_official_metadata: true
+  all_years_per_cik_in_one_split: true
+  include_external_company_evidence_in_dependency_check: true
+  concepts_v1:
+    - us-gaap:Assets
+    - us-gaap:NetIncomeLoss
+    - us-gaap:OperatingIncomeLoss
+    - us-gaap:CashAndCashEquivalentsAtCarryingValue
+  revenue_requires_concept_review: true
+  query_policy: reference_filing_and_explicit_period
+  retrieval_representation: full_visible_primary_report
+  claims_mandatory_use_of_both_tools: false
+
+split_policy:
+  split_worlds_before_task_generation: true
+  group_by: [source_evidence, task_seed, substantive_bridge_entities, near_duplicate_questions]
+  optimizer_fit_fraction: 0.8
+  optimizer_selection_fraction: 0.2
+  group_assignment_seed: 1729
+  actual_assignment_manifest_sha256: null
+
+final_evaluation:
+  source: existing_repository_snapshots
+  mount_in_teacher: false
+  historical_exposure: must_document_per_benchmark
+  sets:
+    - {name: bird_dev_sqlite, expected_n_from_user: 1534, metric: existing_strict_ex}
+    - {name: browsecomp_plus_en, expected_n_from_user: 830, metric: existing_recall_at_10}
+    - {name: hydra_dev, expected_n_from_user: 2527, metric: first_final_answer_accuracy}
+    - {name: vova_hybrid, verified_task_count: null, cost_scenario_assumed_n: 100, metric: existing_answer_and_citation, user_score_display: "84/100 and 73/100"}
+  diagnostic_only:
+    - {name: bird_mini_dev_sqlite, expected_n_from_user: 500}
+  independence_notes:
+    - BIRD and HyDRA share SQL world provenance.
+    - Mini Dev version and overlap must be audited locally.
+    - HF corpus split named train does not authorize adaptation on eval documents.

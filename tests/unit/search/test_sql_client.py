@@ -16,10 +16,18 @@ async def test_sql_adapter_preserves_schema_duplicate_columns_and_rows():
         async with SQLClient("http://search", http_client=http) as sql:
             assert sql.schema == INFO["schema"]
             assert sql.info == INFO
+            assert sql.dialect == "sqlite"
             result = await sql.query("SELECT name,name FROM teams")
             assert result.columns == ["name", "name"]
             assert result.rows == [["Toronto Arenas", "Toronto Arenas"]]
         assert not http.is_closed
+
+
+async def test_sql_adapter_reads_dialect_from_environment():
+    info = {**INFO, "dialect": "postgresql"}
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _: httpx.Response(200, json=info))) as http:
+        async with SQLClient("http://search", http_client=http) as sql:
+            assert sql.dialect == "postgresql"
 
 
 async def test_sql_error_is_recoverable_without_raw_server_message():

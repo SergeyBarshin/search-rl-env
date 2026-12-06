@@ -1,0 +1,89 @@
+{
+  "date_msk": "2026-12-07",
+  "nemotron": {
+    "paired_against_archive": {
+      "hit_5": {
+        "difference": 0.279,
+        "ci95": [
+          0.24356371670964314,
+          0.31509657858321194
+        ]
+      },
+      "recall_5": {
+        "difference": 0.11927806637806647,
+        "ci95": [
+          0.10332069205208468,
+          0.1362935068320628
+        ]
+      }
+    },
+    "dataset_sha256": "a57e27c8888cd2751889d513305ce09a0a189d1c2ba76788b106e9646e321911",
+    "qrels_sha256": "a6f594975be57339de9e4e9f67f13c044f647feda77c0b84c45a1581e3041bd1",
+    "index_manifest": {
+      "version": 1,
+      "unit": "chunk",
+      "corpus_id": "browsecomp-plus-en",
+      "corpus_revision": "b3f37f70c33829eb09d04784a54277a31871fd63",
+      "bm25_sha256": "1cbb3084c41900948210bc477cb1ac1925272a5bfe6e7e9b640c24325c8add59",
+      "documents": 2083018,
+      "index_sha256": "96f82a94025720a2692aacaf6367f12033eef74dee2e9426390e19c1604aaaf1",
+      "encoder": {
+        "model": "nvidia/Nemotron-3-Embed-1B-NVFP4",
+        "revision": "f630128278eb245579d3ea022b4f659fbd614318",
+        "dimensions": 2048,
+        "prefixes": [
+          "query: ",
+          "passage: "
+        ]
+      },
+      "encoding_profile": "nvfp4-vllm025-b8-s128-v1",
+      "index": "IndexIDMap2(IndexFlatIP)",
+      "faiss_version": "1.16.0"
+    },
+    "queries": 1000,
+    "tasks": 664,
+    "means": {
+      "displayed_count": 3.811,
+      "visible_new_evidence_hit": 0.261,
+      "visible_unique_docs": 3.114,
+      "recall_5": 0.20962694805194804,
+      "hit_5": 0.584,
+      "recall_10": 0.2563578754578755,
+      "hit_10": 0.621,
+      "recall_100": 0.3791436369186369,
+      "hit_100": 0.787,
+      "recall_visible5": 0.1882494227994228,
+      "hit_visible5": 0.566
+    }
+  },
+  "archive": {
+    "profile": "archived H1 BrowseComp-Plus visible results",
+    "dataset_sha256": "a57e27c8888cd2751889d513305ce09a0a189d1c2ba76788b106e9646e321911",
+    "qrels_sha256": "a6f594975be57339de9e4e9f67f13c044f647feda77c0b84c45a1581e3041bd1",
+    "calls": 1000,
+    "tasks": 664,
+    "empty": 36,
+    "scored": 1000,
+    "recall_at_5": 0.09034888167388168,
+    "hit_rate_at_5": 0.305,
+    "recall_at_10": 0.10061572871572871,
+    "hit_rate_at_10": 0.321
+  },
+  "sample": {
+    "schema_version": 1,
+    "panel": "browsecomp-plus",
+    "seed": 42,
+    "selection": "successful parsed agent calls, step > 0, hash order within task, round-robin tasks",
+    "calls": 1000,
+    "tasks": 664,
+    "parent_rows_sha256": "32e9dc8df07208af4439798932a3d632fa753b3dd5750e31cccc3193ba48cef7",
+    "rows_sha256": "a57e27c8888cd2751889d513305ce09a0a189d1c2ba76788b106e9646e321911"
+  },
+  "mlflow_run_id": "f661034ada2b4affb38c9f441a820e92",
+  "query_batch": {
+    "job_id": "nemotron-query-replay1000-v1",
+    "state": "SUCCEEDED",
+    "duration": "268.486222451s",
+    "estimated_compute_usd": 0.0193
+  }
+}

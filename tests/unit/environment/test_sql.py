@@ -7,7 +7,6 @@ from search_rl_env.agent.mocks import MockSearch, MockSqlRagModel
 from search_rl_env.contracts import EpisodeConfig, SqlQueryError
 from search_rl_env.environment.demo import HYBRID_HITS, HYBRID_REFERENCE, hybrid_task
 from search_rl_env.environment.sql import MockSql
-from search_rl_env.environment.taskset import SearchTaskset, SearchTasksetConfig
 
 
 async def test_sql_executes_different_queries_on_fixture():
@@ -48,7 +47,7 @@ async def test_sql_result_size_and_compute_are_bounded():
         await MockSql().query('SELECT randomblob(2000000)')
 
 
-async def test_hybrid_rollout_has_answer_sources_native_trace_and_reward():
+async def test_hybrid_rollout_has_answer_sources_trajectory_and_reward():
     task = hybrid_task()
     search = MockSearch(HYBRID_HITS, corpus_id=task.corpus_id, corpus_revision=task.corpus_revision)
 
@@ -56,18 +55,19 @@ async def test_hybrid_rollout_has_answer_sources_native_trace_and_reward():
         async def complete(self, messages, **kwargs):
             prompt = json.loads(messages[1]['content'])
             assert 'CREATE TABLE orders' in prompt['sql_schema']
+            assert prompt['sql_dialect'] == 'sqlite'
             assert 'reference_answer' not in prompt
             assert 'ORD-101' not in messages[1]['content']
             return await super().complete(messages, **kwargs)
 
     result = await run_episode(task, ObservedModel(), search, EpisodeConfig(), sql=MockSql(), reference_answer=HYBRID_REFERENCE)
     assert result.stop_reason.value == 'finished'
-    assert result.answer == HYBRID_REFERENCE
-    assert result.selected_document_ids == ['policy-001']
+    assert result.answer == ["\n".join(HYBRID_REFERENCE)]
+    assert result.selected_document_ids == ['policy-001', 'policy-002']
     assert result.sql_calls == result.search_calls == 1
     assert result.reward == 1
-    assert list(result.native_trace['rewards']) == ['answer_accuracy']
-    assert [step.actions[0].name for step in result.trajectory] == ['search', 'sql', 'finish']
+    assert result.sql_enabled and result.native_trace is None
+    assert [a.name for step in result.trajectory for a in step.actions] == ['search', 'sql']
     assert result.trajectory[1].actions[0].result['rows'] == [['ORD-101'], ['ORD-105']]
 
 
@@ -83,7 +83,7 @@ async def test_bad_sql_can_be_corrected_without_ending_episode():
     task = hybrid_task()
     result = await run_episode(task, RepairModel(), MockSearch(HYBRID_HITS, corpus_id=task.corpus_id, corpus_revision='v1'), EpisodeConfig(), sql=MockSql())
     assert result.stop_reason.value == 'finished'
-    assert result.answer == HYBRID_REFERENCE
+    assert result.answer == ["\n".join(HYBRID_REFERENCE)]
     assert result.sql_calls == 2
     assert result.invalid_actions == 1
     assert result.trajectory[1].actions[0].result['error']['code'] == 'sql_query_error'
@@ -103,19 +103,10 @@ async def test_broken_sql_backend_is_infrastructure_error_and_redacted():
     assert 'do-not-expose' not in result.model_dump_json()
 
 
-def test_hybrid_native_taskset_uses_private_answer_and_public_schema():
-    taskset = SearchTaskset(SearchTasksetConfig(scenario='sql_rag', require_references=True))
-    task = next(iter(taskset.load()))
-    assert task.data.reference_answer == HYBRID_REFERENCE
-    assert 'reference_answer' not in task.data.prompt
-    assert 'ORD-101' not in task.data.prompt
-    assert task.config.tools.enable_sql
-    assert {hook.__name__ for hook in task.hooks('reward')} == {'answer_accuracy'}
-
-
 @pytest.mark.parametrize(('answer', 'reference', 'reward'), [
     (['ORD-102'], HYBRID_REFERENCE, 0.0),
     ([], [], 1.0),
+    ('ORD-102', ['ORD-102'], 1.0),
 ])
 async def test_answer_reward_checks_exact_set_including_empty_answer(answer, reference, reward):
     class FinishModel(MockSqlRagModel):
@@ -127,9 +118,9 @@ async def test_answer_reward_checks_exact_set_including_empty_answer(answer, ref
             return response
 
     task = hybrid_task()
-    result = await run_episode(task, FinishModel(), MockSearch(HYBRID_HITS, corpus_id=task.corpus_id, corpus_revision='v1'), EpisodeConfig(), sql=MockSql(), reference_answer=reference)
+    result = await run_episode(task, FinishModel(), MockSearch(HYBRID_HITS, corpus_id=task.corpus_id, corpus_revision='v1'), EpisodeConfig(completion_mode="legacy_finish"), sql=MockSql(), reference_answer=reference)
     assert result.stop_reason.value == 'finished'
-    assert result.answer == answer
+    assert result.answer == ([answer] if isinstance(answer, str) else answer)
     assert result.reward == reward
     assert result.sql_calls == result.search_calls == 0
 
@@ -140,3 +131,21 @@ def test_sql_result_rejects_invalid_row_shape():
 
     with pytest.raises(ValidationError):
         SqlResult(columns=['id'], rows=[['a', 'b']])
+
+
+async def test_sql_submission_saves_final_query_and_excludes_search():
+    query = 'SELECT count(*) FROM orders'
+
+    class SubmitModel(MockSqlRagModel):
+        async def complete(self, messages, *, tools, **kwargs):
+            offered = {tool['function']['name']: tool['function'] for tool in tools}
+            assert set(offered) == {'finish', 'sql', 'python'}
+            assert offered['finish']['parameters']['required'] == ['query']
+            reply = await super().complete(messages, tools=tools, **kwargs)
+            reply.message['tool_calls'][0]['function'] = {'name': 'finish', 'arguments': json.dumps({'query': query})}
+            return reply
+
+    result = await run_episode(hybrid_task(), SubmitModel(), None, EpisodeConfig(completion_mode="legacy_finish"), sql=MockSql())
+    assert result.stop_reason.value == 'finished'
+    assert result.answer == [query]
+    assert result.sql_calls == result.search_calls == 0

@@ -67,6 +67,8 @@ async def joined_thread(function, *args, on_cancel=None):
 class SQLiteSnapshot:
     """Один read-only снимок на эпизод; authorizer работает на уровне SQLite."""
 
+    dialect = "sqlite"
+
     def __init__(self, path: Path, db_id: str, revision: str, *, timeout_seconds=1.0,
                  max_vm_steps=100_000, max_rows=100, max_result_bytes=256 * 1024):
         if (not math.isfinite(timeout_seconds) or timeout_seconds <= 0 or
@@ -103,7 +105,7 @@ class SQLiteSnapshot:
         except BaseException:
             self._db.close()
             raise
-        self.info = {"db_id": db_id, "db_revision": revision, "schema": self.schema}
+        self.info = {"db_id": db_id, "db_revision": revision, "schema": self.schema, "dialect": self.dialect}
         self.timeout_seconds, self.max_vm_steps = timeout_seconds, max_vm_steps
         self.max_rows, self.max_result_bytes = max_rows, max_result_bytes
         self._lock = asyncio.Lock()

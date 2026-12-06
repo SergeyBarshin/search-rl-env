@@ -1,0 +1,12 @@
+{
+  "missing-abv": "How many beer records have no recorded ABV?",
+  "known-abv-missing-ibu": "How many beer records have a recorded ABV but no recorded IBU?",
+  "sixteen-ounces": "How many beer records list a volume of exactly 16 ounces?",
+  "strong-and-bitter": "How many beer records have both an ABV of at least 8% (stored as 0.08) and an IBU of at least 80?",
+  "colorado-breweries": "How many brewery records have state code CO?",
+  "oregon-cities": "How many distinct non-null city values occur among brewery records with state code OR?",
+  "california-twelve-ounces": "How many 12-ounce beer records are linked to breweries with state code CA?",
+  "witbier-breweries": "How many distinct breweries are linked to at least one beer record with style exactly Witbier?",
+  "breweries-without-beers": "How many brewery records are linked to zero beer records?",
+  "breweries-with-ten-beers": "How many distinct breweries are linked to at least 10 beer records?"
+}

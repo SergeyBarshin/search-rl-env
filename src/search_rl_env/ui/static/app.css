@@ -1281,7 +1281,7 @@ select:focus-visible { outline:3px solid #dcebbf; }
 #answer-section { padding:0 0 18px; margin-bottom:18px; border-bottom:1px solid #dce7d2; }
 #answer-section h3 { font-size:12px; font-weight:600; margin:0 0 12px; color:#536d43; }
 #answer-values { display:flex; gap:7px; flex-wrap:wrap; }
-.answer-chip { padding:7px 10px; border:1px solid #cfdfc0; background:#edf5e4; color:#4c6b3d; border-radius:5px; font:12px var(--mono); }
+.answer-chip { white-space:pre-wrap; padding:7px 10px; border:1px solid #cfdfc0; background:#edf5e4; color:#4c6b3d; border-radius:5px; font:12px var(--mono); }
 
 .profile-section { margin:20px 26px 4px; padding:16px; border:1px solid #dfe6d9; border-radius:8px; background:#f9fbf6; }
 .profile-heading { display:flex; justify-content:space-between; gap:12px; align-items:center; }

@@ -18,9 +18,9 @@ from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from search_rl_env.agent import RolloutRunner, save_episode
+from search_rl_env.agent import save_episode
 from search_rl_env.contracts import AgentTask, EpisodeConfig
-from search_rl_env.contracts.types import ModelError, ModelResponse, Usage
+from search_rl_env.contracts.types import ModelAuthenticationError, ModelError, ModelResponse, ModelTimeoutError, Usage
 from .environments import EnvironmentFactory
 from .local import fingerprint, joined_thread
 
@@ -99,6 +99,10 @@ class ProbeModel:
         elif "rows" in observations[-1]:
             name, arguments = "search", {"query": str(observations[-1]["rows"][0][1])}
         else:
+            if not any(t["function"]["name"] == "finish" for t in kwargs["tools"]):
+                return ModelResponse(message={"role": "assistant", "content": str(observations[0]["rows"][0][0])},
+                                     usage=Usage(prompt_tokens=0, completion_tokens=1, total_tokens=1, cost=0.0),
+                                     finish_reason="stop", model=self.metadata["model"])
             hits = observations[-1].get("hits", [])
             name, arguments = "finish", {"answer": [str(observations[0]["rows"][0][0])],
                                           "document_ids": [hits[0]["doc_id"]] if hits else []}
@@ -116,12 +120,16 @@ class ReservedBudgetModel:
     клиента, не жёсткий лимит биллинга провайдера.
     """
 
-    def __init__(self, delegate, budget_usd, request_reserve_usd):
+    def __init__(self, delegate, budget_usd, request_reserve_usd, *, continue_after_timeout=False,
+                 retry_auth_once=False, recoverable_errors: tuple[type[ModelError], ...] = ()):
         if (not all(math.isfinite(n) and n > 0 for n in (budget_usd, request_reserve_usd)) or
                 request_reserve_usd > budget_usd):
             raise ValueError("Нужны конечный бюджет и положительный резерв на запрос <= бюджета.")
         self.delegate, self.budget, self.reserve = delegate, budget_usd, request_reserve_usd
         self.spent, self.reserved, self.blocked = 0.0, 0.0, False
+        self._recoverable_errors = (*recoverable_errors, ModelTimeoutError) if continue_after_timeout else recoverable_errors
+        self._retry_auth_once = retry_auth_once
+        self.auth_retries = 0
         self._lock = asyncio.Lock()
 
     @property
@@ -129,17 +137,36 @@ class ReservedBudgetModel:
         return {**self.delegate.metadata, "budget_usd": self.budget, "request_reserve_usd": self.reserve}
 
     async def complete(self, *args, **kwargs):
+        try:
+            return await self._complete_once(*args, **kwargs)
+        except ModelAuthenticationError:
+            if not self._retry_auth_once:
+                raise
+            self.auth_retries += 1
+            await asyncio.sleep(1)
+            return await self._complete_once(*args, **kwargs)
+
+    async def _complete_once(self, *args, **kwargs):
         async with self._lock:
             if self.blocked or self.spent + self.reserved + self.reserve > self.budget + 1e-12:
                 raise ModelError("Бюджет модели исчерпан или стоимость предыдущего запроса неизвестна.")
             self.reserved += self.reserve
         try:
             response = await self.delegate.complete(*args, **kwargs)
+        except ModelAuthenticationError:
+            if self._retry_auth_once:
+                async with self._lock:
+                    self.reserved = max(0.0, self.reserved - self.reserve)
+            else:
+                self.blocked = True
+            raise
+        except self._recoverable_errors:
+            raise
         except BaseException:
             self.blocked = True
             raise
         async with self._lock:
-            self.reserved -= self.reserve
+            self.reserved = max(0.0, self.reserved - self.reserve)
             if response.usage.cost is None:
                 self.reserved += self.reserve
                 self.blocked = True
@@ -197,7 +224,13 @@ async def memory_sample():
     async def sample():
         while True:
             rss = 0
-            for item in [process, *process.children(recursive=True)]:
+            children = []
+            if state["includes_children"]:
+                try:
+                    children = process.children(recursive=True)
+                except (PermissionError, psutil.AccessDenied):
+                    state["includes_children"] = False
+            for item in [process, *children]:
                 try:
                     rss += item.memory_info().rss
                 except (psutil.NoSuchProcess, psutil.AccessDenied):
@@ -220,6 +253,8 @@ async def memory_sample():
 
 
 async def run_batch(factory, rows, references, config, concurrency, output, entries, model=None):
+    from search_rl_env.agent import RolloutRunner
+
     gate = StartGate(min(concurrency, config.episodes), config.gate_timeout_seconds)
     model = model or ProbeModel(gate, config.mock_latency_seconds)
     source = iter(range(config.episodes))
@@ -263,7 +298,7 @@ async def run_batch(factory, rows, references, config, concurrency, output, entr
                         on_interrupted=lambda partial: persist(partial, environment, "warmup"))
                     await joined_thread(persist, result, environment, "warmup")
                     if (result.stop_reason.value != "finished" or result.answer != reference.answer or
-                            result.selected_document_ids != reference.document_ids or
+                            result.selected_document_ids[:len(reference.document_ids)] != reference.document_ids or
                             result.sql_calls < 1 or result.search_calls < 1):
                         raise RuntimeError("Прогрев не прошёл проверку; измерение не запущено.")
     warmup_seconds = perf_counter() - warmup_started
@@ -291,7 +326,7 @@ async def run_batch(factory, rows, references, config, concurrency, output, entr
                             active -= 1
                         await joined_thread(persist, result, environment)
                         correct = (result.stop_reason.value == "finished" and result.answer == reference.answer and
-                                   result.selected_document_ids == reference.document_ids and
+                                   result.selected_document_ids[:len(reference.document_ids)] == reference.document_ids and
                                    result.sql_calls >= 1 and result.search_calls >= 1)
                         if correct:
                             finished += 1

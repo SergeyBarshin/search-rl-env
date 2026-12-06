@@ -1,4 +1,4 @@
-"""Один синтетический эпизод; по умолчанию полностью без сети."""
+"""Один эпизод с локальным корпусом или синтетической выдачей."""
 
 import argparse
 import asyncio
@@ -10,6 +10,7 @@ from contextlib import suppress
 from pathlib import Path
 from time import perf_counter
 
+import httpx
 from dotenv import load_dotenv
 from pydantic import TypeAdapter
 
@@ -22,6 +23,8 @@ from search_rl_env.environment.sql import MockSql
 from search_rl_env.contracts import AgentTask, EpisodeConfig, EpisodeResult, SearchHit
 from search_rl_env.contracts.types import EpisodeEvent, StopReason
 from search_rl_env.profiling import EventLog, format_profile
+from search_rl_env.search.agent_search import LocalAgentSearch
+from search_rl_env.search.agent_search_profile import load_profile, open_agent_search
 
 EXAMPLES_DIR = Path(__file__).resolve().parent
 
@@ -49,7 +52,7 @@ class TerminalProgress:
             self.waiting_for = None
             print(f"  → {json.dumps(details['result'], ensure_ascii=False)}", flush=True)
         elif event.kind == 'episode_phase' and details['status'] == 'started':
-            phase = {'boot': 'Запуск runtime', 'setup': 'Подготовка Verifiers',
+            phase = {'boot': 'Запуск runtime', 'setup': 'Подготовка среды',
                      'agent': 'Цикл агента', 'finalize': 'Финализация', 'scoring': 'Оценка'}
             print(f"  [+{event.elapsed_seconds or 0:.3f} с] {phase.get(details['phase'], details['phase'])}", flush=True)
         elif event.kind == 'model_progress' and details['status'] == 'started':
@@ -75,6 +78,8 @@ def positive_seconds(value: str) -> float:
 
 async def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bigquery-project", help="Индексировать архив в датасете agent_logs этого проекта")
+    parser.add_argument("--gcs-log-bucket", help="Закрытый бакет для завершённого эпизода и его событий")
     parser.add_argument("--model", choices=["mock", "api", "openrouter"], default="mock")
     parser.add_argument("--scenario", choices=["retrieval", "sql_rag"], default="retrieval")
     parser.add_argument("--model-id", help="Model id; также MODEL_ID или OPENROUTER_MODEL")
@@ -83,23 +88,38 @@ async def main() -> int:
     parser.add_argument("--request-timeout", type=positive_seconds, default=30.0, help="Общий таймаут одного запроса модели в секундах (30)")
     parser.add_argument("--task", type=Path, default=EXAMPLES_DIR / "fixtures/task.json")
     parser.add_argument("--hits", type=Path, default=EXAMPLES_DIR / "fixtures/search_hits.json")
+    parser.add_argument("--search-snapshot", type=Path, help="Локальный чанковый снимок для search/open/find")
+    parser.add_argument("--search-profile", type=Path, help="JSON с локальными адресами эмбеддера и реранкера")
+    parser.add_argument("--max-search-queries", type=int, help="Бюджет отдельных поисковых запросов в эпизоде")
     parser.add_argument("--output", type=Path, default=Path("runs/demo/episode.json"))
     parser.add_argument('--event-log', type=Path, help='JSONL-журнал профилирования (по умолчанию рядом с --output)')
     parser.add_argument("--max-steps", type=int, default=None, help="Необязательный лимит ответов модели")
+    parser.add_argument("--no-python", action="store_true", help="Отключить Python-инструмент")
     parser.add_argument("--max-output-tokens", type=int, default=None, help="Необязательный суммарный бюджет генерации")
     parser.add_argument("--max-tokens-per-step", type=int, default=512)
     parser.add_argument("--seed", type=int, default=None, help="Необязательный seed, если провайдер его поддерживает")
     args = parser.parse_args()
+    if args.bigquery_project and not args.gcs_log_bucket:
+        parser.error("--bigquery-project требует --gcs-log-bucket")
+    if args.search_profile and not args.search_snapshot:
+        parser.error("--search-profile требует --search-snapshot")
 
     task = AgentTask.model_validate_json(args.task.read_text(encoding="utf-8"))
     if args.question is not None:
         task = AgentTask.model_validate({**task.model_dump(), "question": args.question})
-    hits = TypeAdapter(list[SearchHit]).validate_json(args.hits.read_text(encoding="utf-8"))
+    hits = [] if args.search_snapshot else TypeAdapter(list[SearchHit]).validate_json(
+        args.hits.read_text(encoding="utf-8"))
     if args.scenario == 'sql_rag':
         task = hybrid_task(question=args.question) if args.question is not None else hybrid_task()
         hits = list(HYBRID_HITS)
-    search = MockSearch(hits, corpus_id=task.corpus_id, corpus_revision=task.corpus_revision)
+    if args.search_snapshot:
+        search = LocalAgentSearch(args.search_snapshot)
+        task = task.model_copy(update={key: search.manifest[key] for key in ("corpus_id", "corpus_revision")})
+    else:
+        search = MockSearch(hits, corpus_id=task.corpus_id, corpus_revision=task.corpus_revision)
     config = EpisodeConfig(
+        max_search_queries=args.max_search_queries,
+        python_enabled=not args.no_python,
         max_steps=args.max_steps,
         max_output_tokens=args.max_output_tokens,
         max_tokens_per_step=args.max_tokens_per_step,
@@ -108,14 +128,22 @@ async def main() -> int:
     progress = TerminalProgress() if args.verbose else None
     event_log = EventLog(args.event_log or args.output.with_suffix('.events.jsonl'))
 
+    checkpoint_log = None
+    if args.gcs_log_bucket:
+        from search_rl_env.agent.gcs_logs import EpisodeCheckpointLog
+        checkpoint_log = EpisodeCheckpointLog(args.gcs_log_bucket, task, args.bigquery_project or os.getenv("CLOUDSDK_CORE_PROJECT"))
+
     def on_event(event):
+        if checkpoint_log is not None:
+            checkpoint_log.write(event)
         event_log.write('progress', event.model_dump(mode='json'))
         if progress is not None:
             progress(event)
     interrupted = False
+    archive_search_manifest = None
 
     async def execute_episode(model) -> EpisodeResult:
-        nonlocal interrupted
+        nonlocal interrupted, archive_search_manifest
         partial: EpisodeResult | None = None
 
         def remember_partial(result: EpisodeResult) -> None:
@@ -124,8 +152,13 @@ async def main() -> int:
 
         heartbeat = asyncio.create_task(progress.heartbeat()) if progress is not None else None
         try:
-            return await run_episode(task, model, search, config, on_event=on_event, on_interrupted=remember_partial,
-                                     sql=MockSql() if args.scenario == 'sql_rag' else None)
+            async with httpx.AsyncClient(timeout=180, trust_env=False) as http:
+                backend = open_agent_search(args.search_snapshot, load_profile(args.search_profile), http) \
+                    if args.search_profile else search
+                archive_search_manifest = getattr(backend, "manifest", None)
+                return await run_episode(task, model, backend, config, on_event=on_event,
+                                         on_interrupted=remember_partial,
+                                         sql=MockSql() if args.scenario == 'sql_rag' else None)
         except asyncio.CancelledError:
             if partial is None:
                 raise
@@ -137,7 +170,8 @@ async def main() -> int:
                 with suppress(asyncio.CancelledError):
                     await heartbeat
 
-    print(f"Запуск: {args.model}; таймаут запроса модели={args.request_timeout:g} с; поиск=mock", flush=True)
+    search_label = str(args.search_snapshot) if args.search_snapshot else "mock"
+    print(f"Запуск: {args.model}; таймаут запроса модели={args.request_timeout:g} с; поиск={search_label}", flush=True)
     if args.model == "mock":
         result = await execute_episode(MockSqlRagModel() if args.scenario == 'sql_rag' else MockModel())
     elif args.model == "api":
@@ -169,6 +203,15 @@ async def main() -> int:
     if interrupted:
         output = output.with_name(f"{output.stem}.interrupted.json")
     path = save_episode(result, output)
+    if args.gcs_log_bucket and not interrupted:
+        from search_rl_env.agent.gcs_logs import archive_episode
+        uri = await asyncio.to_thread(archive_episode, result, event_log.path, args.gcs_log_bucket,
+                                      archive_search_manifest)
+        print(f"Архив эпизода в GCS: {uri}")
+        if args.bigquery_project:
+            from search_rl_env.agent.bigquery_logs import AgentLogIndex
+            index = await asyncio.to_thread(AgentLogIndex, args.bigquery_project, "agent_logs", "us-central1")
+            await asyncio.to_thread(index.sync, args.gcs_log_bucket, uri.removeprefix(f"gs://{args.gcs_log_bucket}/"))
     if interrupted:
         print(f"\nПрервано. Частичная траектория сохранена: {path}", flush=True)
     if args.verbose:

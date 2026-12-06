@@ -59,19 +59,20 @@ async def test_page_assets_and_settings_do_not_expose_credentials(ui, monkeypatc
         assert len(await response.read()) > 100
 
 
-async def test_real_mock_episode_streams_and_saves_native_trace(ui):
+async def test_real_mock_episode_streams_and_saves_public_trace(ui):
     run_id = await start(ui)
     events = await read_events(ui, run_id)
     assert [event["seq"] for event in events] == list(range(1, len(events) + 1))
     progress = [event["data"] for event in events if event["type"] == "progress"]
-    assert [event["details"]["name"] for event in progress if event["kind"] == "tool_started"] == ["search", "finish"]
+    assert [event["details"]["name"] for event in progress if event["kind"] == "tool_started"] == ["search"]
     complete = events[-1]
     assert complete["type"] == "complete"
     result = complete["data"]["result"]
     assert result["stop_reason"] == "finished"
     assert result["task"]["question"] == "Какой новый срок проекта?"
     assert result["selected_document_ids"] == ["doc-001", "doc-002"]
-    assert result["native_trace"]["verifiers"]["version"] == "0.4.0"
+    assert result["model_metadata"]["framework"] == "openai-agents"
+    assert result["native_trace"] is None
     assert result['profile']['setup_seconds'] > 0
     assert result['profile']['wall_seconds'] == result['duration_seconds']
     assert Path(complete["data"]["saved_to"]).is_file()
@@ -156,7 +157,8 @@ async def test_step_cap_is_preserved_through_ui(ui):
     complete = (await read_events(ui, run_id))[-1]
     assert complete["data"]["result"]["stop_reason"] == "max_steps"
     assert complete["data"]["result"]["truncated"] is True
-    assert complete["data"]["result"]["selected_document_ids"] == []
+    assert complete["data"]["result"]["answer"] is None
+    assert complete["data"]["result"]["selected_document_ids"] == ["doc-001", "doc-002"]
 
 
 @pytest.mark.parametrize("payload", [
@@ -199,12 +201,12 @@ async def test_hybrid_scenario_returns_sql_rows_answer_and_sources(ui):
     run_id = await start(ui, question=scenario['question'], scenario='sql_rag')
     events = await read_events(ui, run_id)
     result = events[-1]['data']['result']
-    assert result['schema_version'] == '3'
-    assert result['answer'] == ['ORD-101', 'ORD-105']
-    assert result['selected_document_ids'] == ['policy-001']
+    assert result['schema_version'] == '5'
+    assert result['answer'] == ['ORD-101\nORD-105']
+    assert result['selected_document_ids'] == ['policy-001', 'policy-002']
     assert result['sql_calls'] == 1
     assert result['stop_reason'] == 'finished'
-    assert [event['data']['details']['name'] for event in events if event['type'] == 'progress' and event['data']['kind'] == 'tool_started'] == ['search', 'sql', 'finish']
+    assert [event['data']['details']['name'] for event in events if event['type'] == 'progress' and event['data']['kind'] == 'tool_started'] == ['search', 'sql']
 
 
 async def test_ui_api_episodes_reuse_the_application_http_pool(ui, monkeypatch):

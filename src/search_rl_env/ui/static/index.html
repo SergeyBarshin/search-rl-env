@@ -22,7 +22,7 @@
     <div class="page-heading">
       <div><p class="eyebrow">SEARCH RL ENV</p><h1>Проверим агента в деле<span class="heading-dot">.</span></h1>
         <p class="subtitle">Задайте вопрос и проследите путь от документов и таблиц до ответа.</p></div>
-      <div class="environment-tags"><span>Verifiers v1</span><span><span class="dot muted-dot"></span>Инструменты на моках</span></div>
+      <div class="environment-tags"><span>OpenAI Agents SDK</span><span><span class="dot muted-dot"></span>Инструменты на моках</span></div>
     </div>
 
     <div class="layout">
@@ -47,7 +47,7 @@
             <p class="field-hint">Доступ к модели — из локального .env.</p>
             <p id="api-note" class="configuration-note" hidden></p>
           </div>
-          <p id="mode-hint" class="mode-hint">Мок выполняет search → finish. Usage условный.</p>
+          <p id="mode-hint" class="mode-hint">Мок выполняет search → ответ. Usage условный.</p>
 
           <details class="settings"><summary>Параметры запуска<span aria-hidden="true">＋</span></summary>
             <div class="settings-grid">
@@ -66,11 +66,11 @@
           </div>
         </form>
 
-        <details class="corpus" open><summary><span>Тестовый корпус<span id="corpus-count" class="count">2</span></span><span class="chevron" aria-hidden="true">⌄</span></summary>
-          <p class="field-hint corpus-hint">Выдача фиксирована для любого запроса.</p><div id="corpus-documents"></div>
+        <details class="corpus" open><summary><span><span id="corpus-title">Тестовый корпус</span><span id="corpus-count" class="count">2</span></span><span class="chevron" aria-hidden="true">⌄</span></summary>
+          <p id="corpus-hint" class="field-hint corpus-hint">Выдача фиксирована для любого запроса.</p><div id="corpus-documents"></div>
         </details>
-        <details id="database-section" class="corpus database-section" hidden><summary><span>Тестовая SQL-база<span class="count">6</span></span><span class="chevron" aria-hidden="true">⌄</span></summary>
-          <p class="field-hint">SQLite в памяти · только чтение</p><pre id="database-schema"></pre><div id="database-rows"></div>
+        <details id="database-section" class="corpus database-section" hidden><summary><span><span id="database-title">Тестовая SQL-база</span><span id="database-count" class="count">6</span></span><span class="chevron" aria-hidden="true">⌄</span></summary>
+          <p id="database-hint" class="field-hint">SQLite в памяти · только чтение</p><pre id="database-schema"></pre><div id="database-rows"></div>
         </details>
       </section>
 
@@ -98,7 +98,7 @@
         <div id="waiting" class="waiting" hidden><span class="spinner" aria-hidden="true"></span><span id="waiting-label">Запускаем среду…</span><span id="waiting-time"></span></div>
 
         <section id="result-section" class="result-section" aria-labelledby="result-heading" hidden>
-          <div id="answer-section" hidden><h3>Ответ · подходящие заказы</h3><div id="answer-values"></div></div>
+          <div id="answer-section" hidden><h3>Итоговый ответ</h3><div id="answer-values"></div></div>
           <div class="result-heading"><h3 id="result-heading">Выбранные документы</h3><span id="result-count" class="count"></span></div>
           <div id="result-documents"></div><p id="result-error" class="error-message" hidden></p>
         </section>
