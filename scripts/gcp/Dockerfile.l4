@@ -1,0 +1,2 @@
+FROM pytorch/pytorch:2.9.1-cuda12.8-cudnn9-runtime
+RUN python -m pip install --no-cache-dir 'google-cloud-storage==3.4.1' 'transformers==5.2.0' 'sentence-transformers==5.4.1' && python -m pip check
