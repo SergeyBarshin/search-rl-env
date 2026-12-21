@@ -15,14 +15,16 @@ from .semantic import fuse_rankings
 from .server import SearchRequest, SearchStore
 
 
-def _documents(store, after, size):
+def _documents(store, after, size, chunks):
+    if chunks:
+        return store.embedding_rows(after, size)
     with store.connection() as db:
         return db.execute(
             "SELECT rowid, title, text FROM documents WHERE rowid > ? ORDER BY rowid LIMIT ?", (after, size)
         ).fetchall()
 
 
-async def build_embedding_index(store: SearchStore, encoder: JinaEmbeddings, destination: Path, *, batch_size=8):
+async def build_embedding_index(store, encoder, destination: Path, *, batch_size=8, chunks=False):
     import faiss
     import numpy as np
 
@@ -37,7 +39,7 @@ async def build_embedding_index(store: SearchStore, encoder: JinaEmbeddings, des
         build = Path(folder) / "snapshot"
         build.mkdir()
         rowid = 0
-        while documents := await joined_thread(_documents, store, rowid, batch_size):
+        while documents := await joined_thread(_documents, store, rowid, batch_size, chunks):
             rows, titles, texts = zip(*documents, strict=True)
             vectors = await encoder.encode([f"{title}\n{text}" if title else text
                                             for title, text in zip(titles, texts, strict=True)], query=False)
@@ -48,10 +50,13 @@ async def build_embedding_index(store: SearchStore, encoder: JinaEmbeddings, des
         await joined_thread(faiss.write_index, index, str(index_file))
         manifest = {
             "version": 1, "corpus_id": store.manifest["corpus_id"],
-            "corpus_revision": store.manifest["corpus_revision"], "bm25_sha256": store.revision,
+            "corpus_revision": store.manifest["corpus_revision"],
+            "bm25_sha256": store.snapshot_digest if chunks else store.revision,
             "index_sha256": await joined_thread(digest_file, index_file), "documents": index.ntotal,
             "encoder": encoder.manifest, "index": "IndexIDMap2(IndexFlatIP)", "faiss_version": version("faiss-cpu"),
         }
+        if chunks:
+            manifest["unit"] = "chunk"
         (build / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         if destination.exists():
             raise FileExistsError(destination)

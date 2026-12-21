@@ -102,7 +102,8 @@ def write_episode_html(result, environment, reference, destination):
             body+='<div class="warning">'+esc(step['error']['code'])+': '+esc(step['error']['message'])+'</div>'
         body+='</section>'
     body+='<section class="card"><h2>Итог агента</h2><div class="answer">'+esc('\n'.join(r.get('answer') or ['Финальный ответ не получен.']))+'</div>'
-    body+='<p>Выбранные источники: '+esc(', '.join(r.get('selected_document_ids',[])))+'</p>'
+    label = 'Документы из траектории' if r.get('ranking_source') == 'trace_rrf' else 'Выбранные источники'
+    body+='<p>'+label+': '+esc(', '.join(r.get('selected_document_ids',[])))+'</p>'
     if r.get('error'):body+=pretty(r['error'])
     body+='</section>'
     if reference is not None:

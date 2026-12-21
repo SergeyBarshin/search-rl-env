@@ -30,9 +30,16 @@ from search_rl_env.environment.sql import MockSql, ORDERS, ORDERS_SCHEMA
 from search_rl_env.contracts import AgentTask, EpisodeConfig, EpisodeResult, SearchHit
 from search_rl_env.contracts.types import Contract, EpisodeEvent
 from search_rl_env.profiling import EventLog, event_logger
+from search_rl_env.search.hybrid import HybridIndex
+from search_rl_env.search.local import SQLiteSnapshot, digest_file
+from search_rl_env.search.server import SearchStore
 
 STATIC_DIR = Path(__file__).parent / "static"
 DEFAULT_QUESTION = "Какие документы описывают перенос срока проекта?"
+HOCKEY_QUESTION = (
+    "Кого Toronto обыграл в финале Кубка Стэнли 1918 года и с каким счётом в серии? "
+    "Найди подтверждение в тексте и проверь результаты серии по базе."
+)
 DEMO_HITS = [
     SearchHit(doc_id="doc-001", rank=1, snippet="Протокол встречи: срок проекта перенесён на 15 ноября из-за задержки поставки."),
     SearchHit(doc_id="doc-002", rank=2, snippet="Обновлённый план проекта: новая дата завершения — 15 ноября."),
@@ -42,7 +49,7 @@ DEMO_HITS = [
 class RunRequest(Contract):
     question: str = Field(min_length=1)
     mode: Literal["mock", "api"] = "mock"
-    scenario: Literal["retrieval", "sql_rag"] = "retrieval"
+    scenario: Literal["retrieval", "sql_rag", "hydra_hockey"] = "retrieval"
     model_id: str = ""
     max_steps: int | None = Field(default=None, ge=1)
     max_output_tokens: int | None = Field(default=None, ge=1)
@@ -83,8 +90,29 @@ class Run:
 
 
 @dataclass
+class HockeySources:
+    database: Path
+    revision: str
+    schema: str
+    store: SearchStore
+    index: HybridIndex
+
+    @classmethod
+    def load(cls, directory: Path):
+        database = directory / "hockey.sqlite"
+        revision = digest_file(database)
+        store = SearchStore(directory / "python-hybrid-bm25.sqlite", sealed=True)
+        sql = SQLiteSnapshot(database, "hockey", revision)
+        try:
+            return cls(database, revision, sql.schema, store, HybridIndex(store))
+        finally:
+            sql.close()
+
+
+@dataclass
 class Workbench:
     output_dir: Path
+    hockey: HockeySources | None = None
     runs: dict[str, Run] = field(default_factory=dict)
     http: httpx.AsyncClient | None = None
     runner: RolloutRunner | None = None
@@ -118,13 +146,27 @@ class Workbench:
                     task = hybrid_task(task_id='ui-' + run.id, question=run.request.question)
                 search = MockSearch(HYBRID_HITS if hybrid else DEMO_HITS,
                                     corpus_id=task.corpus_id, corpus_revision=task.corpus_revision)
+                sql = MockSql() if hybrid else None
+                if run.request.scenario == "hydra_hockey":
+                    sources = self.hockey
+                    manifest = sources.index.manifest
+                    task = AgentTask(task_id="ui-" + run.id, question=run.request.question, language="ru",
+                                     corpus_id=manifest["corpus_id"], corpus_revision=manifest["corpus_revision"],
+                                     source_description="Public hockey SQLite database and a small frozen KILT "
+                                                        "Wikipedia corpus. Some articles are absent. "
+                                                        "Use English keywords to search this corpus.")
+                    search = sources.index.open(sources.store)
+                    stack.push_async_callback(search.aclose)
+                    sql = SQLiteSnapshot(sources.database, "hockey", sources.revision,
+                                         timeout_seconds=2, max_vm_steps=1_000_000)
+                    stack.push_async_callback(sql.aclose)
                 config = EpisodeConfig(max_steps=run.request.max_steps,
                                        max_output_tokens=run.request.max_output_tokens,
                                        max_tokens_per_step=run.request.max_tokens_per_step)
                 try:
                     run.result = await self.runner.run(task, model, search, config,
                                                    on_event=run.progress, on_interrupted=remember,
-                                                   sql=MockSql() if hybrid else None)
+                                                   sql=sql)
                 except asyncio.CancelledError:
                     run.result = partial
             if run.result is None:
@@ -184,7 +226,7 @@ async def index(request):
 
 
 async def settings(request):
-    return web.json_response({
+    data = {
         "question": DEFAULT_QUESTION,
         "model_id": os.getenv("MODEL_ID", ""),
         "api_error": api_configuration_error(),
@@ -196,7 +238,15 @@ async def settings(request):
              "sql_schema": ORDERS_SCHEMA, "columns": ['order_id', 'status', 'delay_days', 'region'],
              "rows": [list(row) for row in ORDERS]},
         ],
-    })
+    }
+    if hockey := request.app[WORKBENCH].hockey:
+        manifest = hockey.index.manifest
+        data["scenarios"].append({
+            "id": "hydra_hockey", "label": "HyDRA · хоккей и Wikipedia", "question": HOCKEY_QUESTION,
+            "hits": [], "documents": manifest["documents"], "sql_schema": hockey.schema,
+            "real_data": True,
+        })
+    return web.json_response(data)
 
 
 async def start_run(request):
@@ -206,9 +256,11 @@ async def start_run(request):
         data = RunRequest.model_validate(await request.json())
     except (ValueError, ValidationError):
         return web.json_response({"error": "Проверьте вопрос и параметры запуска: числа должны быть положительными."}, status=400)
+    workbench = request.app[WORKBENCH]
+    if data.scenario == "hydra_hockey" and (workbench.hockey is None or data.mode != "api"):
+        return web.json_response({"error": "Для HyDRA нужны локальные снимки и режим «Модель API»."}, status=400)
     if data.mode == "api" and (error := api_configuration_error(data.model_id)):
         return web.json_response({"error": error}, status=400)
-    workbench = request.app[WORKBENCH]
     run_id = uuid4().hex
     run = Run(run_id, data, workbench.output_dir / run_id / "episode.json")
     workbench.runs[run_id] = run
@@ -241,7 +293,8 @@ def get_run(request) -> Run:
             hybrid = result.sql_enabled or (result.native_trace or {}).get('task', {}).get('data', {}).get('sql_schema') is not None
             saved_request = RunRequest(question=result.task.question,
                 mode='mock' if result.model_metadata.get('adapter') == 'mock' else 'api',
-                scenario='sql_rag' if hybrid else 'retrieval')
+                scenario=("hydra_hockey" if result.task.corpus_id == "hydra-hockey-kilt-pilot"
+                          else "sql_rag" if hybrid else "retrieval"))
             run = Run(run_id, saved_request, path, done=True, result=result)
             run.finished = perf_counter()
             run.created = run.finished - result.duration_seconds
@@ -343,9 +396,9 @@ async def http_pool(app):
         workbench.runner = None
 
 
-def create_app(*, output_dir: str | Path = "runs/ui") -> web.Application:
+def create_app(*, output_dir: str | Path = "runs/ui", hockey: HockeySources | None = None) -> web.Application:
     app = web.Application(middlewares=[local_requests])
-    app[WORKBENCH] = Workbench(Path(output_dir))
+    app[WORKBENCH] = Workbench(Path(output_dir), hockey=hockey)
     app.add_routes([
         web.get("/", index),
         web.get("/api/settings", settings),
@@ -367,6 +420,7 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8866)
     parser.add_argument("--output-dir", type=Path, default=Path("runs/ui"))
     parser.add_argument("--env-file", type=Path, default=Path(".env"))
+    parser.add_argument("--hydra-pilot-dir", type=Path, help="Каталог локальных SQLite-снимков хоккейного пилота HyDRA.")
     args = parser.parse_args()
     load_dotenv(args.env_file)
     handler = logging.StreamHandler()
@@ -376,7 +430,8 @@ def main() -> None:
     event_logger.propagate = False
     print("Search Lab · локальная проверка харнесса", flush=True)
     try:
-        web.run_app(create_app(output_dir=args.output_dir), host="127.0.0.1", port=args.port)
+        hockey = HockeySources.load(args.hydra_pilot_dir) if args.hydra_pilot_dir else None
+        web.run_app(create_app(output_dir=args.output_dir, hockey=hockey), host="127.0.0.1", port=args.port)
     except OSError as exc:
         if exc.errno == errno.EADDRINUSE:
             parser.exit(2, f"Порт {args.port} занят. Укажите другой: --port {args.port + 1}\n")

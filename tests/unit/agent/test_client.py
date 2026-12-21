@@ -25,7 +25,7 @@ async def test_chat_completions_tool_protocol_without_network(client_type, crede
         assert request.headers["authorization"] == authorization
         body = json.loads(request.content)
         requests.append(body)
-        assert {tool["function"]["name"] for tool in body["tools"]} == {"search", "finish"}
+        assert {tool["function"]["name"] for tool in body["tools"]} == {"search", "finish", "python"}
         assert body["max_tokens"] == 512
         assert body["tool_choice"] == "auto"
         assert body["seed"] == 42
@@ -56,7 +56,7 @@ async def test_chat_completions_tool_protocol_without_network(client_type, crede
     search = MockSearch([SearchHit(doc_id="doc-1", snippet="Ноябрь.", rank=1)], corpus_id="demo")
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
         async with client_type(**credentials, model="qwen/test", http_client=http) as model:
-            result = await run_episode(task, model, search, EpisodeConfig(max_output_tokens=3, seed=42))
+            result = await run_episode(task, model, search, EpisodeConfig(completion_mode="legacy_finish", max_output_tokens=3, seed=42))
         assert not http.is_closed
     assert result.stop_reason.value == "finished"
     assert result.selected_document_ids == ["doc-1"]
@@ -199,7 +199,7 @@ async def test_sdk_hybrid_protocol_finishes_in_three_requests():
         assert request.headers["authorization"] == "OAuth sdk-fixture"
         data = json.loads(request.content)
         requests.append(data)
-        assert {tool["function"]["name"] for tool in data["tools"]} == {"search", "sql", "finish"}
+        assert {tool["function"]["name"] for tool in data["tools"]} == {"search", "sql", "python"}
         assert data["seed"] == 42
         assert data["stream"] is False
         expected_ids = [f"hybrid-call-{i}" for i in range(1, len(requests))]
@@ -218,9 +218,9 @@ async def test_sdk_hybrid_protocol_finishes_in_three_requests():
         result = await run_episode(task, client, search, EpisodeConfig(seed=42), sql=MockSql())
 
     assert len(requests) == 3
-    assert result.answer == HYBRID_REFERENCE
-    assert result.selected_document_ids == ["policy-001"]
+    assert result.answer == ["\n".join(HYBRID_REFERENCE)]
+    assert result.selected_document_ids == ["policy-001", "policy-002"]
     assert result.usage.total_tokens == 3
-    assert [step.actions[0].name for step in result.trajectory] == ["search", "sql", "finish"]
+    assert [a.name for step in result.trajectory for a in step.actions] == ["search", "sql"]
     assert result.model_metadata["framework"] == "openai-agents"
     assert "sdk-fixture" not in result.model_dump_json()

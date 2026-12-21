@@ -1,0 +1,171 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "title": "Run manifest",
+  "properties": {
+    "schema_version": {
+      "const": "0.1"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 180
+    },
+    "run_signature_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "status": {
+      "enum": [
+        "planned",
+        "running",
+        "interrupted",
+        "completed",
+        "failed"
+      ]
+    },
+    "harness_commit": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 180
+    },
+    "config_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "dataset_manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "world_manifest_hashes": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      },
+      "minItems": 1
+    },
+    "actor_model_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 180
+    },
+    "actor_model_revision": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "provider_seed_supported": {
+      "type": [
+        "boolean",
+        "null"
+      ]
+    },
+    "method": {
+      "enum": [
+        "baseline",
+        "gepa",
+        "skill_memory",
+        "composition"
+      ]
+    },
+    "adaptation_seed": {
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
+    "inference_repeat": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "adaptation_artifact_sha256": {
+      "anyOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "planned_task_count": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "completed_logical_episode_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "uncertain_attempt_count": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "usage_ledger_uri": {
+      "type": "string",
+      "minLength": 1
+    },
+    "artifacts": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "uri": {
+            "type": "string",
+            "minLength": 1
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "size_bytes": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "gcs_generation": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "uri",
+          "sha256",
+          "size_bytes"
+        ]
+      }
+    },
+    "analysis_plan_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "required": [
+    "schema_version",
+    "run_id",
+    "run_signature_sha256",
+    "status",
+    "harness_commit",
+    "config_sha256",
+    "dataset_manifest_sha256",
+    "world_manifest_hashes",
+    "actor_model_id",
+    "actor_model_revision",
+    "provider_seed_supported",
+    "method",
+    "adaptation_seed",
+    "inference_repeat",
+    "adaptation_artifact_sha256",
+    "planned_task_count",
+    "completed_logical_episode_count",
+    "uncertain_attempt_count",
+    "usage_ledger_uri",
+    "artifacts",
+    "analysis_plan_sha256"
+  ]
+}

@@ -99,6 +99,10 @@ class ProbeModel:
         elif "rows" in observations[-1]:
             name, arguments = "search", {"query": str(observations[-1]["rows"][0][1])}
         else:
+            if not any(t["function"]["name"] == "finish" for t in kwargs["tools"]):
+                return ModelResponse(message={"role": "assistant", "content": str(observations[0]["rows"][0][0])},
+                                     usage=Usage(prompt_tokens=0, completion_tokens=1, total_tokens=1, cost=0.0),
+                                     finish_reason="stop", model=self.metadata["model"])
             hits = observations[-1].get("hits", [])
             name, arguments = "finish", {"answer": [str(observations[0]["rows"][0][0])],
                                           "document_ids": [hits[0]["doc_id"]] if hits else []}
@@ -294,7 +298,7 @@ async def run_batch(factory, rows, references, config, concurrency, output, entr
                         on_interrupted=lambda partial: persist(partial, environment, "warmup"))
                     await joined_thread(persist, result, environment, "warmup")
                     if (result.stop_reason.value != "finished" or result.answer != reference.answer or
-                            result.selected_document_ids != reference.document_ids or
+                            result.selected_document_ids[:len(reference.document_ids)] != reference.document_ids or
                             result.sql_calls < 1 or result.search_calls < 1):
                         raise RuntimeError("Прогрев не прошёл проверку; измерение не запущено.")
     warmup_seconds = perf_counter() - warmup_started
@@ -322,7 +326,7 @@ async def run_batch(factory, rows, references, config, concurrency, output, entr
                             active -= 1
                         await joined_thread(persist, result, environment)
                         correct = (result.stop_reason.value == "finished" and result.answer == reference.answer and
-                                   result.selected_document_ids == reference.document_ids and
+                                   result.selected_document_ids[:len(reference.document_ids)] == reference.document_ids and
                                    result.sql_calls >= 1 and result.search_calls >= 1)
                         if correct:
                             finished += 1

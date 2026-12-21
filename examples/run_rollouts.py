@@ -43,6 +43,7 @@ async def main():
     parser.add_argument('--no-save', action='store_true', help='Не сохранять эпизоды; сводка сохраняется всегда.')
     parser.add_argument('--seed', type=int, default=42)
     parser.add_argument('--max-steps', type=positive_int, default=6)
+    parser.add_argument('--no-python', action='store_true', help='Отключить Python-инструмент.')
     parser.add_argument('--max-output-tokens', type=positive_int, default=4096)
     parser.add_argument('--max-tokens-per-step', type=positive_int, default=512)
     args = parser.parse_args()
@@ -54,7 +55,7 @@ async def main():
                                                 language='ru', corpus_id='synthetic-demo', corpus_revision='v1')
     hits = HYBRID_HITS if hybrid else [SearchHit(doc_id='doc-001', snippet='Срок перенесён на ноябрь.', rank=1)]
     search = MockSearch(hits, corpus_id=task.corpus_id, corpus_revision=task.corpus_revision)
-    config = EpisodeConfig(max_steps=args.max_steps, max_output_tokens=args.max_output_tokens,
+    config = EpisodeConfig(max_steps=args.max_steps, max_output_tokens=args.max_output_tokens, python_enabled=not args.no_python,
                            max_tokens_per_step=args.max_tokens_per_step, seed=args.seed)
     durations, rewards = [], []
     totals = dict(setup_seconds=0., model_seconds=0., tools_seconds=0., other_seconds=0.)

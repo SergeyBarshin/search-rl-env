@@ -21,7 +21,12 @@ def score_episode(
     if result.sql_enabled or legacy_sql is not None:
         if reference_answer is None:
             return None
-        return float(result.answer is not None and set(result.answer) == set(reference_answer))
+        if result.answer is None:
+            return 0.0
+        values = result.answer
+        if result.schema_version == "5" and len(values) == 1 and len(reference_answer) > 1:
+            values = [line.strip() for line in values[0].splitlines() if line.strip()]
+        return float(set(values) == set(reference_answer))
     if reference_document_ids is None:
         return None
     return recall_at_k(result.selected_document_ids, reference_document_ids)

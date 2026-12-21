@@ -5,6 +5,7 @@ import csv
 from statistics import mean
 
 from search_rl_env.contracts.types import EpisodeResult, StopReason
+from search_rl_env.environment.evidence import trace_document_ids
 from search_rl_env.search.acceptance import distribution
 
 BENCHMARK_LANGUAGES = {"browsecomp-plus": "en", "ru-browsecomp-plus": "ru", "trust": "ru", "fixture": "en"}
@@ -58,12 +59,14 @@ def score_retrieval(result: EpisodeResult, evidence: set[str], benchmark: str):
         benchmark,
     )
     selected = _document_ids(result.selected_document_ids[:RECALL_CUTOFF], benchmark)
+    traced = _document_ids(trace_document_ids(result.trajectory), benchmark)
     scorable = result.stop_reason != StopReason.INFRASTRUCTURE_ERROR
     return {
         "task_id": result.task_id, "stop_reason": result.stop_reason.value,
         "ranking_source": result.ranking_source,
         "recall_at_10": len(selected & evidence) / len(evidence) if scorable else None,
         "observed_evidence_recall": len(observed & evidence) / len(evidence) if scorable else None,
+        "trace_recall_at_10": len(traced & evidence) / len(evidence) if scorable else None,
         "rounds": max((step.retrieval_round or 1 for step in result.trajectory), default=0),
         "search_calls": result.search_calls, "invalid_actions": result.invalid_actions,
         "duration_seconds": result.duration_seconds, "usage": result.usage.model_dump(mode="json"),
@@ -81,6 +84,7 @@ def summarize_retrieval(rows, requested):
         "ranking_sources": dict(Counter(row["ranking_source"] for row in rows if row.get("ranking_source"))),
         "recall_at_10": mean(row["recall_at_10"] for row in scored) if scored else None,
         "observed_evidence_recall": mean(row["observed_evidence_recall"] for row in scored) if scored else None,
+        "trace_recall_at_10": mean(row["trace_recall_at_10"] for row in scored) if scored else None,
         "latency": distribution([row["duration_seconds"] for row in rows]),
         "known_cost_usd": sum(value for value in costs if value is not None),
         "unknown_episode_costs": sum(value is None for value in costs),

@@ -195,6 +195,12 @@ class SQLClient:
         await self._transport.aclose()
 
     @property
+    def dialect(self) -> str:
+        if self._info is None:
+            raise SearchProtocolError("Сначала откройте SQLClient через async with.")
+        return self._info.dialect
+
+    @property
     def schema(self) -> str:
         if self._info is None:
             raise SearchProtocolError("Сначала откройте SQLClient через async with.")
@@ -204,7 +210,7 @@ class SQLClient:
     def info(self) -> dict:
         if self._info is None:
             raise SearchProtocolError("Сначала откройте SQLClient через async with.")
-        return self._info.model_dump(by_alias=True)
+        return self._info.model_dump(by_alias=True, exclude_unset=True)
 
     async def query(self, query: str) -> SqlResult:
         if self._info is None:

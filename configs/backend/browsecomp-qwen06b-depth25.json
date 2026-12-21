@@ -1,0 +1,26 @@
+{
+  "mode": "hybrid",
+  "dense_path": "indexes/agent-search/browsecomp-plus-nemotron-g4-nvfp4",
+  "encoder": {
+    "url": "http://127.0.0.1:8081/v1",
+    "model": "nvidia/Nemotron-3-Embed-1B-NVFP4",
+    "revision": "f630128278eb245579d3ea022b4f659fbd614318",
+    "dimensions": 2048,
+    "prefixes": [
+      "query: ",
+      "passage: "
+    ]
+  },
+  "reranker": {
+    "url": "http://127.0.0.1:8082/v1",
+    "model": "Qwen/Qwen3-Reranker-0.6B",
+    "revision": "e61197ed45024b0ed8a2d74b80b4d909f1255473"
+  },
+  "rerank_depth": 25,
+  "default_top_k": 10,
+  "output_window": {
+    "max_tokens": 512,
+    "tokenizer_path": "data/text-retrieval/tokenizers/qwen3.6-35b-a3b/tokenizer.json",
+    "tokenizer_sha256": "5f9e4d4901a92b997e463c1f46055088b6cca5ca61a6522d1b9f64c4bb81cb42"
+  }
+}

@@ -1,0 +1,11 @@
+openai-agents==0.24.0
+openai==3.54.0
+httpx==0.28.1
+pydantic==2.14.2
+pydantic-monty==1.7.0
+python-dotenv==1.2.4
+tokenizers==0.23.3
+huggingface_hub==2.4.0
+pyarrow==25.0.1
+pytest==9.2.0
+pytest-asyncio==1.4.1

@@ -44,6 +44,7 @@ function setBusy(value) {
   if (!value) {
     clearInterval(elapsedTimer);
     $("waiting").hidden = true;
+    updateMode();
   }
 }
 
@@ -154,10 +155,24 @@ function renderHttp(entry, profile, live = false) {
   entry.http.append(values);
 }
 
+function renderMessage(entry, message) {
+  if (!message || entry.hasMessage) return;
+  entry.hasMessage = true;
+  const parts = message.reasoning_details || [];
+  const reasoning = message.reasoning || message.reasoning_content ||
+    parts.filter(part => part.type === "reasoning.text").map(part => part.text).join("\n");
+  const summary = parts.filter(part => part.type === "reasoning.summary").map(part => part.summary).join("\n");
+  for (const [label, text] of [["Reasoning модели", reasoning], ["Сводка reasoning", summary], ["Сообщение модели", message.content]]) {
+    if (typeof text === "string" && text.length) {
+      entry.wrapper.append(element("p", "event-description", label), element("pre", "tool-arguments", text));
+    }
+  }
+}
+
 function renderProgress(event) {
   const { kind, step, details } = event;
   if (kind === 'episode_phase') {
-    const names = { boot: 'Запускаем runtime…', setup: 'Подготавливаем Verifiers и MCP…',
+    const names = { boot: 'Запускаем runtime…', setup: 'Подготавливаем среду…',
       agent: 'Запускаем программу агента…', finalize: 'Завершаем эпизод…', scoring: 'Вычисляем оценку…' };
     if (details.status === 'started') waitFor(names[details.phase] || details.phase);
   } else if (kind === 'episode_finished') {
@@ -189,6 +204,7 @@ function renderProgress(event) {
       if (details.usage.prompt_tokens_details?.cached_tokens != null) counts.push(`${formatNumber(details.usage.prompt_tokens_details.cached_tokens)} из кеша`);
       if (details.usage.completion_tokens_details?.reasoning_tokens != null) counts.push(`${formatNumber(details.usage.completion_tokens_details.reasoning_tokens)} reasoning`);
       entry.wrapper.append(element("p", "event-description", `${details.model || "Модель"} · ${counts.join(' · ')} токенов`));
+      renderMessage(entry, details.message);
       renderHttp(entry, details.http_profile);
     }
     if (details.usage.completion_tokens != null) tokens += details.usage.completion_tokens;
@@ -225,6 +241,11 @@ function renderProgress(event) {
       sqlCalls += 1;
       showToolCounts();
       entry.wrapper.append(sqlTable(result.columns || [], result.rows || [], result.truncated));
+    } else if (details.name === "python") {
+      entry.wrapper.append(element("pre", "tool-arguments", JSON.stringify({
+        value: result.value,
+        stdout: result.stdout,
+      }, null, 2)));
     } else {
       entry.wrapper.append(element("p", "tool-finished", "Выбор принят. Эпизод завершён."));
     }
@@ -244,7 +265,12 @@ function finish(data) {
   $("tokens-value").textContent = formatNumber(result.usage.completion_tokens);
   $("time-value").textContent = clock(result.duration_seconds);
   renderProfile(result.profile);
-  for (const step of result.trajectory) renderHttp(modelRows.get(step.step), step.http_profile);
+  const replies = result.history.filter(message => message.role === "assistant");
+  for (const step of result.trajectory) {
+    const entry = modelRows.get(step.step);
+    if (entry && step.step > 0) renderMessage(entry, replies[step.step - 1]);
+    renderHttp(entry, step.http_profile);
+  }
   $("result-section").hidden = false;
   $("result-heading").textContent = cancelled ? "Эпизод остановлен" : result.truncated ? "Остановка по бюджету" : "Выбранные документы";
   $("result-count").textContent = result.selected_document_ids.length;
@@ -252,7 +278,7 @@ function finish(data) {
     $('answer-section').hidden = false;
     for (const value of result.answer) $('answer-values').append(element('span', 'answer-chip', value));
     if (!result.answer.length) $('answer-values').append(element('p', 'empty-result', 'Подходящих заказов нет.'));
-    $('result-heading').textContent = 'Документы-источники';
+    $('result-heading').textContent = 'Документы из траектории';
   }
   const discovered = new Map((selectedScenario()?.hits || settings?.hits || []).map((hit) => [hit.doc_id, hit]));
   for (const turn of result.trajectory) for (const action of turn.actions) for (const hit of action.result.hits || []) discovered.set(hit.doc_id, hit);
@@ -336,6 +362,7 @@ $("run-form").addEventListener("submit", async (event) => {
   try {
     const data = await jsonRequest("/api/runs", body);
     runId = data.id;
+    history.replaceState(null, "", "?run=" + runId);
     stream = new EventSource(`/api/runs/${runId}/events`);
     stream.onmessage = (message) => handleEvent(JSON.parse(message.data));
     stream.onerror = () => {
@@ -376,9 +403,13 @@ $("run-form").addEventListener("invalid", (event) => {
 }, true);
 
 function updateMode() {
+  const realData = Boolean(selectedScenario()?.real_data);
+  const mock = document.querySelector('input[name="mode"][value="mock"]');
+  mock.disabled = busy || realData;
+  if (realData) document.querySelector('input[name="mode"][value="api"]').checked = true;
   const api = mode() === "api";
   $("api-fields").hidden = !api;
-  $("mode-hint").textContent = api ? "Модель выбирает запросы и момент завершения. Инструменты используют тестовые данные." : $('scenario').value === 'sql_rag' ? "Мок выполняет search → sql → finish. Usage условный." : "Мок выполняет search → finish. Usage условный.";
+  $("mode-hint").textContent = realData ? "Поиск по локальному KILT, SQL по хоккейной базе. Нажатие «Запустить эпизод» вызывает API модели." : api ? "Модель выбирает запросы и момент завершения. Инструменты используют тестовые данные." : $('scenario').value === 'sql_rag' ? "Мок выполняет search → sql → ответ. Usage условный." : "Мок выполняет search → ответ. Usage условный.";
 }
 
 function selectedScenario() { return settings?.scenarios?.find((scenario) => scenario.id === $('scenario').value); }
@@ -386,12 +417,18 @@ function updateScenario(changeQuestion = true) {
   const scenario = selectedScenario();
   if (!scenario) return;
   if (changeQuestion) $('question').value = scenario.question;
-  $('corpus-count').textContent = scenario.hits.length;
+  $('corpus-title').textContent = scenario.real_data ? "Wikipedia / KILT" : "Тестовый корпус";
+  $('corpus-hint').textContent = scenario.real_data ? "Небольшой локальный снимок. Некоторые статьи отсутствуют." : "Выдача фиксирована для любого запроса.";
+  $('corpus-count').textContent = scenario.documents ?? scenario.hits.length;
   $('corpus-documents').replaceChildren(...scenario.hits.map((hit) => documentCard(hit, true)));
   $('database-section').hidden = !scenario.sql_schema;
   if (scenario.sql_schema) {
     $('database-schema').textContent = scenario.sql_schema;
-    $('database-rows').replaceChildren(sqlTable(scenario.columns, scenario.rows));
+    $('database-title').textContent = scenario.real_data ? "Хоккейная SQLite-база" : "Тестовая SQL-база";
+    $('database-hint').textContent = scenario.real_data ? "Локальный снимок · только чтение" : "SQLite в памяти · только чтение";
+    $('database-count').hidden = !scenario.rows;
+    $('database-rows').replaceChildren();
+    if (scenario.rows) $('database-rows').append(sqlTable(scenario.columns, scenario.rows));
   }
   updateMode();
 }
@@ -407,7 +444,45 @@ async function initialize() {
     if (!response.ok) throw new Error("Не удалось загрузить настройки UI.");
     settings = await response.json();
     $("model-id").value = settings.model_id;
-    updateScenario(false);
+    const realScenario = settings.scenarios.find(scenario => scenario.real_data);
+    if (realScenario) {
+      const option = element("option", "", realScenario.label);
+      option.value = realScenario.id;
+      $("scenario").append(option);
+      $("scenario").value = realScenario.id;
+      $("max-steps").value = "6";
+      $("max-tokens").value = "4096";
+    }
+    updateScenario(Boolean(realScenario));
+    const saved = new URLSearchParams(location.search).get("run");
+    if (/^[a-f0-9]{32}$/.test(saved || "")) {
+      reset();
+      const base = "/api/runs/" + saved;
+      const response = await fetch(base + "/result");
+      if (response.ok) {
+        const result = await response.json();
+        $("question").value = result.task.question;
+        const replies = result.history.filter(message => message.role === "assistant");
+        for (const turn of result.trajectory) {
+          if (turn.step > 0) {
+            renderProgress({kind:"model_started", step:turn.step, details:{max_output_tokens:turn.request_max_output_tokens}});
+            if (turn.usage) renderProgress({kind:"model_finished", step:turn.step, details:{...turn,
+              duration_seconds:turn.model_duration_seconds, message:replies[turn.step - 1]}});
+          }
+          for (const action of turn.actions) {
+            renderProgress({kind:"tool_started", step:turn.step, details:action});
+            renderProgress({kind:"tool_finished", step:turn.step, details:action});
+          }
+        }
+        finish({result, download_url:base + "/result", events_url:base + "/events-log", saved_to:saved});
+      } else {
+        runId = saved;
+        setBusy(true);
+        stream = new EventSource(base + "/events");
+        stream.onmessage = message => handleEvent(JSON.parse(message.data));
+        stream.onerror = () => { if (stream.readyState === EventSource.CLOSED) setBusy(false); };
+      }
+    }
     if (settings.api_error) {
       $("api-note").textContent = settings.api_error;
       $("api-note").hidden = false;

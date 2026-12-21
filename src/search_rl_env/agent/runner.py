@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterable, AsyncIterator, Iterable
+from collections.abc import AsyncIterable, AsyncIterator, Callable, Iterable
 from dataclasses import dataclass
 from typing import Literal
 
@@ -67,20 +67,24 @@ class RolloutRunner:
         await self._client.close()
 
     async def run(self, task: AgentTask, model=None, search=None, config=None, *, sql=None,
-                  on_event=None, on_interrupted=None, reference_document_ids=None, reference_answer=None) -> EpisodeResult:
+                  on_event=None, on_interrupted=None, reference_document_ids=None, reference_answer=None,
+                  episode_tools=None, should_finalize: Callable[[], bool] | None = None,
+                  initial_search=None, followup_done: Callable[[], bool] | None = None) -> EpisodeResult:
         if self._client is None or self._closed:
             raise RuntimeError('Используйте async with RolloutRunner(...).')
         model = self.model if model is None else model
         search = self.search if search is None else search
-        if model is None or search is None:
-            raise ValueError('Нужны model и search в runner или run().')
+        if model is None or (search is None and sql is None and self.sql is None):
+            raise ValueError('Нужны модель и источник данных (search или sql).')
         operation = asyncio.current_task()
         self._active.add(operation)
         try:
             async with self._gate:
                 return await run_sdk_episode(task, model, search, config or self.config, client=self._client,
                     sql=self.sql if sql is None else sql, on_event=on_event, on_interrupted=on_interrupted,
-                    reference_document_ids=reference_document_ids, reference_answer=reference_answer)
+                    reference_document_ids=reference_document_ids, reference_answer=reference_answer,
+                    episode_tools=episode_tools, should_finalize=should_finalize, initial_search=initial_search,
+                    followup_done=followup_done)
         finally:
             self._active.discard(operation)
 

@@ -1,0 +1,49 @@
+# Проект инфраструктуры индексирования публичных корпусов.
+status: agent_episode_archive_verified
+project_id: os-jev-ru
+region: us-central1
+budget_usd: 20
+worker:
+  execution: google_cloud_batch
+  machine_type: g2-standard-4
+  provisioning: SPOT
+  gpu_count: 1
+  encoder_precision: bf16
+  encoding_profile: bf16-passage-token-sort-b8-s128-v2
+  encoder_batch_size: 8
+  sort_by: token_length
+  checkpoint_chunks: 128
+  blackwell_encoder: nvidia/Nemotron-3-Embed-1B-NVFP4
+  blackwell_precision: nvfp4
+  max_active_workers: 1
+  calibration_chunks: 4096
+  task_max_run_duration_seconds: 2400
+  max_preemption_retries: 2
+  termination_action: DELETE
+storage:
+  provider: gcs
+  bucket: os-jev-ru-search-checkpoints
+  create_only: true
+  public_access_prevention: enforced
+  prefixes:
+    documents: 'corpora/{source_sha256}/'
+    chunks: 'chunks/{source_sha256}/{chunker_revision}/'
+    vectors: 'vectors/{encoder_revision}/{input_sha256}/{encoding_profile}/'
+    indexes: 'indexes/{index_revision}/'
+    manifests: 'runs/{run_id}/manifest.json'
+agent_logs:
+  destination: gcs
+  bucket: os-jev-ru-agent-logs
+  public_access_prevention: enforced
+  episode: 'runs/{run_id}/episodes/{episode_id}.json'
+  events: 'runs/{run_id}/events/{episode_id}/{sequence_start}.jsonl'
+  event_order: [episode_id, sequence]
+  include: [task_id, model_revision, prompt_revision, tool_calls, arguments,
+            visible_observations, first_answer, stop_reason, errors, usage, costs]
+  evaluator_output: separate_private_bucket
+  operational_lookup:
+    destination: cloud_logging
+    fields: [run_id, episode_id, task_id, step, tool_name, status, duration_seconds]
+corpus_rollout:
+  - {corpus: browsecomp-plus-en, role: retrieval_benchmark, replay_calls: 1000}
+  - {corpus: kilt-2019, role: hydra_benchmark, initial_stage: calibration}

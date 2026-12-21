@@ -15,7 +15,7 @@ from search_rl_env.contracts.types import (
 async def run_episode(
     task: AgentTask,
     model: ChatModel,
-    search: SearchBackend,
+    search: SearchBackend | None,
     config: EpisodeConfig,
     *,
     on_event: Callable[[EpisodeEvent], None] | None = None,
@@ -39,7 +39,7 @@ def save_episode(result: EpisodeResult, path: str | Path) -> Path:
     try:
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False) as stream:
             temporary_path = stream.name
-            stream.write(result.model_dump_json(indent=2, exclude={"reward"} if result.schema_version == "4" else None) + "\n")
+            stream.write(result.model_dump_json(indent=2, exclude={"reward"} if result.schema_version in {"4", "5"} else None) + "\n")
         os.replace(temporary_path, path)
     finally:
         if temporary_path is not None and os.path.exists(temporary_path):

@@ -6,7 +6,7 @@ from datetime import datetime
 from enum import Enum
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class Contract(BaseModel):
@@ -19,12 +19,28 @@ class AgentTask(Contract):
     language: str = Field(min_length=1)
     corpus_id: str = Field(min_length=1)
     corpus_revision: str | None = None
+    source_description: str | None = None
+    answer_format: str | None = None
 
 
 class SearchHit(Contract):
     doc_id: str = Field(min_length=1)
     snippet: str
     rank: int = Field(ge=1)
+
+
+class AgentSearchHit(SearchHit):
+    chunk_id: str = Field(min_length=1)
+    title: str
+    section: str
+    offset: int = Field(ge=0)
+    end_offset: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def matching_offsets(self):
+        if self.end_offset != self.offset + len(self.snippet):
+            raise ValueError("Размер фрагмента не соответствует смещениям.")
+        return self
 
 
 class SearchBackend(Protocol):
@@ -73,6 +89,7 @@ class RetrievalRoundConfig(Contract):
 
 
 class EpisodeConfig(Contract):
+    completion_mode: Literal["assistant", "legacy_finish"] = "assistant"
     system_prompt: str | None = Field(default=None, min_length=1)
     max_finish_retries: int = Field(default=0, ge=0)
     rollout_timeout_seconds: float | None = Field(default=None, gt=0, allow_inf_nan=False)
@@ -82,6 +99,9 @@ class EpisodeConfig(Contract):
     max_tokens_per_step: int | None = Field(default=512, ge=1)
     search_limit: int = Field(default=10, ge=1)
     max_snippet_chars: int | None = Field(default=2000, ge=1)
+    max_search_queries: int | None = Field(default=None, ge=1)
+    max_search_result_chars: int = Field(default=5000, ge=1)
+    python_enabled: bool = True
     seed: int | None = None
     retrieval_rounds: RetrievalRoundConfig | None = None
 
@@ -229,7 +249,7 @@ class EpisodeStep(Contract):
 
 class EpisodeEvent(Contract):
     kind: Literal["model_started", "model_finished", "tool_started", "tool_finished",
-                  "episode_started", "episode_phase", "episode_finished", "model_progress", "retrieval_round_started"]
+                  "episode_started", "episode_phase", "episode_finished", "model_progress", "retrieval_round_started", "repeated_tool_turn"]
     step: int
     details: dict[str, Any]
     episode_id: str | None = None
@@ -238,14 +258,27 @@ class EpisodeEvent(Contract):
 
 
 class EpisodeResult(Contract):
-    schema_version: Literal["2", "3", "4"] = "3"
+    @field_validator("config", mode="before")
+    @classmethod
+    def restore_python_enabled(cls, config):
+        if isinstance(config, dict) and "python_enabled" not in config:
+            return {**config, "python_enabled": False}
+        return config
+
+    @model_validator(mode="after")
+    def restore_completion_mode(self):
+        if self.schema_version != "5" and "completion_mode" not in self.config.model_fields_set:
+            self.config = self.config.model_copy(update={"completion_mode": "legacy_finish"})
+        return self
+
+    schema_version: Literal["2", "3", "4", "5"] = "3"
     task_id: str
     episode_id: str
     task: AgentTask
     config: EpisodeConfig
     model_metadata: dict[str, Any]
     selected_document_ids: list[str]
-    ranking_source: Literal["model", "model_plus_retrieval", "retrieval_fallback"] | None = None
+    ranking_source: Literal["model", "model_plus_retrieval", "retrieval_fallback", "trace_rrf"] | None = None
     stop_reason: StopReason
     truncated: bool
     history: list[dict[str, Any]]
@@ -262,4 +295,5 @@ class EpisodeResult(Contract):
     prompt_revision: str | None = None
     answer: list[str] | None = None
     sql_calls: int = 0
+    python_calls: int = 0
     profile: EpisodeProfile | None = None

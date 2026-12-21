@@ -1,0 +1,12 @@
+{
+  "missing-abv": ["62"],
+  "known-abv-missing-ibu": ["943"],
+  "sixteen-ounces": ["841"],
+  "strong-and-bitter": ["82"],
+  "colorado-breweries": ["47"],
+  "oregon-cities": ["12"],
+  "california-twelve-ounces": ["108"],
+  "witbier-breweries": ["46"],
+  "breweries-without-beers": ["0"],
+  "breweries-with-ten-beers": ["46"]
+}

@@ -1,0 +1,14 @@
+{
+  "seed": 42,
+  "model": "qwen/qwen4-35b-a3b",
+  "additional_models_disabled": ["qwen/qwen3.5-9b", "qwen/qwen3.6-235b-a22b"],
+  "modes": ["A", "B", "C"],
+  "benchmarks": ["browse", "trust", "hotpot"],
+  "max_requests_per_batch": 360,
+  "batch_stop_usd": 0.5,
+  "budgets": {
+    "small": {"operations":4, "reads":2, "candidates":100, "output_chars":15000, "turns":4, "tokens":3000},
+    "medium": {"operations":8, "reads":4, "candidates":200, "output_chars":30000, "turns":7, "tokens":6000},
+    "large": {"operations":16, "reads":8, "candidates":400, "output_chars":60000, "turns":11, "tokens":10000}
+  }
+}

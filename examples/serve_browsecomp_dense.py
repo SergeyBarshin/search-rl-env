@@ -35,7 +35,9 @@ class EmbeddingResponse:
 
 
 class ElizaQueryEncoder:
-    def __init__(self, http, session_id):
+    def __init__(self, http, session_id, *, model=MODEL, dimensions=DIMENSIONS):
+        self.model = model
+        self.dimensions = dimensions
         self.http = http
         self.session_id = session_id
         self.requests = 0
@@ -45,14 +47,14 @@ class ElizaQueryEncoder:
 
     @property
     def metadata(self):
-        return {"model": MODEL, "via": "eliza-openrouter", "max_price_usd_per_million": MAX_PRICE_PER_MILLION}
+        return {"model": self.model, "via": "eliza-openrouter", "max_price_usd_per_million": MAX_PRICE_PER_MILLION}
 
     async def complete(self, query):
         import numpy as np
 
         try:
             response = await self.http.post("embeddings", json={
-                "model": MODEL, "input": QUERY_PREFIX + query, "encoding_format": "float",
+                "model": self.model, "input": QUERY_PREFIX + query, "encoding_format": "float",
                 "provider": {"max_price": {"prompt": MAX_PRICE_PER_MILLION}}, "session_id": self.session_id,
             })
         except httpx.TimeoutException as error:
@@ -65,13 +67,13 @@ class ElizaQueryEncoder:
         payload = response.json()
         model_id = payload["model"]
         if (
-            not isinstance(model_id, str) or model_id.casefold() != MODEL
+            not isinstance(model_id, str) or model_id.casefold() != self.model.casefold()
             or len(payload["data"]) != 1 or payload["data"][0]["index"] != 0
         ):
             raise ValueError("Ответ не относится к запрошенному эмбеддингу.")
         vector = np.asarray(payload["data"][0]["embedding"], dtype=np.float32)
-        if vector.shape != (DIMENSIONS,) or not np.isfinite(vector).all() or not np.any(vector):
-            raise ValueError("Ответ должен содержать 4096 конечных значений Qwen.")
+        if vector.shape != (self.dimensions,) or not np.isfinite(vector).all() or not np.any(vector):
+            raise ValueError(f"Некорректный вектор {self.model}, ожидается размерность {self.dimensions}.")
         usage = payload["usage"]
         tokens = usage["total_tokens"]
         if type(tokens) is not int or not 0 < tokens <= 40960:
@@ -84,7 +86,7 @@ class ElizaQueryEncoder:
             self.reported_cost_usd += cost
         self.requests += 1
         self.tokens += tokens
-        return EmbeddingResponse(vector.reshape(1, DIMENSIONS),
+        return EmbeddingResponse(vector.reshape(1, self.dimensions),
                                  Usage(prompt_tokens=tokens, total_tokens=tokens, cost=cost))
 
 

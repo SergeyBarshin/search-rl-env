@@ -32,7 +32,7 @@ async def run_recovery(replies, retries):
     task = hybrid_task()
     model = ScriptedModel(replies)
     search = MockSearch([], corpus_id=task.corpus_id, corpus_revision=task.corpus_revision)
-    result = await run_episode(task, model, search, EpisodeConfig(max_finish_retries=retries), sql=MockSql())
+    result = await run_episode(task, model, search, EpisodeConfig(completion_mode="legacy_finish", max_finish_retries=retries), sql=MockSql())
     return model.requests, result
 
 

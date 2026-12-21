@@ -1,0 +1,81 @@
+spec_version: "0.1"
+status: infrastructure_plan_not_deployed
+project_id: null
+billing_account_reference: null
+credit:
+  type: null
+  remaining_usd: null
+  expires_on: null
+  trial_signup_date: null
+  paid_upgrade_date: null
+  eligible_skus_verified: false
+  assumes_vertex_coverage: false
+region: us-central1
+zone: null
+purpose: public_training_and_adaptation_only
+final_evaluation_location: existing_server
+
+compute:
+  machine_type: e2-standard-4
+  provisioning: standard_on_demand
+  max_active_workers: 1
+  gpu_count: 0
+  disk_total_gib: 100
+  boot_disk_gib: 20
+  data_disk_gib: 80
+  disk_type: pd-balanced
+  linux_image: null  # Select a supported non-premium image, pin exact image ID.
+  service_account: null  # Training-only identity; no eval access or impersonation.
+  max_run_duration_seconds: 43200
+  termination_action: STOP
+  auto_restart_loop: false
+  network:
+    ephemeral_external_ipv4: true
+    static_external_ipv4: false
+    public_inbound_services: false
+    administrative_access: authenticated_iap_or_existing_approved_route
+
+storage:
+  provider: gcs_native_sdk
+  storage_class: STANDARD
+  location: us-central1
+  public_access_prevention: enforced
+  uniform_bucket_level_access: true
+  live_sqlite_on_fuse: false
+  object_versioning: false
+  primary_artifacts_soft_delete_days: 7
+  create_only_uploads: true
+  upload_precondition: if_generation_match_0
+  buckets:
+    training_assets: null
+    training_private: null
+    run_artifacts: null
+  evaluation_buckets_mounted_on_training_worker: false
+  immutable_keys_include_sha256: true
+
+logging:
+  destination: cloud_logging_metadata_only
+  retention_days: 30
+  full_traces: restricted_artifact_files
+  api_secrets_in_logs: false
+  hidden_rubrics_in_operational_logs: false
+
+estimated_three_month_budget_usd:
+  cpu_400_hours: 53.61
+  total_disk_100_gib: 30.00
+  gcs_average_100_gib: 6.00
+  ephemeral_ipv4_400_hours: 2.00
+  egress_assumption_50_gib: 6.00
+  miscellaneous_allowance: 7.00
+  total: 104.61
+  primary_envelope: 110
+  expansion_envelope: 40
+  remaining_reserve: 150
+  model_api_included: false
+alerts:
+  infrastructure_spend_usd: [50, 100, 150, 225]
+  are_hard_project_caps: false
+lifecycle:
+  delete_final_artifacts_automatically: false
+  temporary_retention_days: 7
+  export_unique_results_before_credit_expiry_days: 7

@@ -1,0 +1,105 @@
+spec_version: "0.1"
+status: template_not_runnable_until_resolved
+experiment_name: prompt_memory_environment_transfer_v1
+harness_commit: null
+tool_contract_sha256: null
+scorer_manifest_sha256: null
+models:
+  actor:
+    label_from_existing_panel: GLM-5.3-Flash
+    provider: null
+    model_id: null
+    revision: null
+    unversioned_alias: null
+    endpoint_env_var: ACTOR_ENDPOINT
+    credentials_env_var: ACTOR_API_KEY
+    seed_supported: null
+    sampling: inherit_and_pin_existing_baseline
+  teacher:
+    desired_interface: existing_codex_astra_access
+    exact_supported_invocation: null
+    model_id: null
+    revision: null
+    isolated_training_workspace: true
+  reflection:
+    reuse_teacher_model_when_available: true
+    exact_model_id: null
+  judge:
+    provider: null
+    model_id: null
+    revision: null
+    prompt_sha256: null
+    blind_to_method: true
+
+methods:
+  baseline: {prompt: original, memory: none}
+  gepa: {prompt: independently_optimized, memory: none}
+  skill_memory: {prompt: original, memory: target_baseline_trajectories}
+  composition: {prompt: same_gepa_artifact, memory: same_skill_memory_artifact}
+
+pilot:
+  candidate_tasks_first_batch: 30
+  accepted_tasks_vertical_slice_min: 10
+  accepted_tasks_after_quality_gate_target: 200
+  final_adaptation_pool_target_range: [600, 1000]
+  development_tasks_target_range: [100, 150]
+  actor_cost_probe_tasks: 20
+  adaptation_seeds: [11]
+  rollout_checkpoints: [200, 500, 1000]
+  evaluation_worlds: development_only
+
+final:
+  primary_metric: hydra_first_final_answer_accuracy
+  primary_comparisons: [gepa_vs_baseline, skill_memory_vs_baseline, composition_vs_baseline]
+  multiplicity_correction: holm
+  secondary_comparisons: [gepa_vs_skill_memory, fixed_composition_interaction]
+  adaptation_seeds_target: [11, 23, 47]
+  inference_repeats: 1
+  response_cache_enabled: false
+  frozen_memory: true
+  memory_updates_during_eval: false
+  fresh_episode_state: true
+  paired_task_ids: true
+  prospective_freeze_manifest: null
+
+limits:
+  # Inherit existing baseline limits first; these nulls must be resolved.
+  max_context_tokens: null
+  max_generated_tokens_per_episode: null
+  max_tool_calls_per_episode: null
+  episode_wall_time_seconds: null
+  sql_timeout_seconds: null
+  search_top_k: null
+  tool_observation_max_bytes: null
+  new_prompt_tokens_max: 1024
+  memory_tokens_max: 1024
+  total_adaptive_text_tokens_max: 2048
+  memory_skills_max: 3
+  transport_retries_after_first: 2
+  actor_concurrency_initial: 2
+  teacher_concurrency_initial: 1
+  judge_concurrency_initial: 1
+
+feedback:
+  same_contract_for_gepa_and_memory: true
+  includes: [criterion_status, error_type, explanation, training_evidence]
+  final_feedback_accessible_to_optimizer: false
+
+budget:
+  provider_spend_mode: unresolved  # metered_api | existing_subscription | internal_endpoint
+  provider_usd_cap: null
+  provider_rate_card_sha256: null
+  quota_limit_if_subscription: null
+  rollout_hard_cap: 1000
+  include_selection_evaluations: true
+  count_all_billable_attempts: true
+  reserve_cost_before_request: true
+  allow_unbounded_paid_calls: false
+
+output:
+  artifact_store: local
+  location: null
+  logical_episode_key: [run_id, task_id, adaptation_seed, inference_repeat]
+  attempt_id_separate: true
+  immutable_artifacts: true
+  completion_manifest_last: true

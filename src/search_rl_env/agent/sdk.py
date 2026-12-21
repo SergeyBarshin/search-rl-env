@@ -1,4 +1,4 @@
-"""Адаптер OpenAI Agents SDK для публичного протокола SQL, search и finish."""
+"""Адаптер OpenAI Agents SDK для инструментов и итогового ответа."""
 
 from __future__ import annotations
 
@@ -23,41 +23,75 @@ from search_rl_env.environment.rewards import score_episode
 from search_rl_env.environment.state import SearchState
 from search_rl_env.profiling import EpisodeRecorder, observe_http
 
-from .prompts import HYBRID_SYSTEM_PROMPT, SYSTEM_PROMPT
-from .rounds import BOUNDED_RETRIEVAL_PROMPT, ROUND_PROMPT, EvidenceRanking, RetrievalRounds
-from .tools import ToolCall, execute_tool, invalid_action, tool_error, tool_schemas
+from .prompts import LEGACY_FINISH_PROMPT, SYSTEM_PROMPT
+from search_rl_env.environment.evidence import trace_document_ids
+from .repetition import RepetitionGuard
+from .rounds import EvidenceRanking, RetrievalRounds
+from .tools import ToolCall, execute_tool, invalid_action, supports_agent_search, tool_error, tool_schemas
 
 SDK_VERSION = version("openai-agents")
 BATCH_TOOL = "execute_episode_actions"
 FINISH_REMINDER = (
-    "No final answer has been submitted. Use the finish tool to submit "
-    "your supported answer and retrieved document_ids (an empty list is allowed). "
-    "State missing evidence explicitly. If another tool call is needed, "
-    "you may make it before finish. Do not invent tool results."
+    "No final answer has been submitted. Use finish to submit the best supported result "
+    "according to its schema. If another observation is needed, you may request it before finish."
 )
 
 
 class SdkEpisode:
-    def __init__(self, task, model, search, config, sql, on_event):
+    def __init__(self, task, model, search, config, sql, on_event, episode_tools=None, should_finalize=None, initial_search=None, followup_done=None):
         self.task, self.model, self.search, self.config, self.sql = task, model, search, config, sql
         self.recorder = EpisodeRecorder(on_event)
         self.state = SearchState()
         self.rounds = RetrievalRounds(config.retrieval_rounds) if config.retrieval_rounds else None
         self.ranking = EvidenceRanking() if config.retrieval_rounds and config.retrieval_rounds.preserve_ranking else None
-        default_prompt = HYBRID_SYSTEM_PROMPT if sql is not None else ROUND_PROMPT if self.rounds else SYSTEM_PROMPT
-        if self.ranking is not None:
-            default_prompt = BOUNDED_RETRIEVAL_PROMPT
-        self.prompt = config.system_prompt or default_prompt
+        self.legacy_finish = config.completion_mode == "legacy_finish"
+        self.prompt = config.system_prompt or (LEGACY_FINISH_PROMPT if self.legacy_finish else SYSTEM_PROMPT)
         self.prompt_revision = sha256(self.prompt.encode()).hexdigest()
-        public_task = task.model_dump()
+        public_task = task.model_dump(exclude_none=True)
+        if config.max_steps is not None:
+            public_task["max_turns_including_finish"] = config.max_steps
         if sql is not None:
             public_task["sql_schema"] = sql.schema
+            if dialect := getattr(sql, "dialect", None):
+                public_task["sql_dialect"] = dialect
         if self.ranking is not None:
             public_task["search_limit"] = config.search_limit
+            if not self.legacy_finish:
+                public_task["evidence_ranking"] = (
+                    'After your answer, add a final line starting with EVIDENCE_IDS: followed by a JSON array '
+                    'of up to ten visible document IDs ranked by support for the question. Use [] if none.'
+                )
         self.user_prompt = json.dumps(public_task, ensure_ascii=False)
         self.history = [{"role": "system", "content": self.prompt}, {"role": "user", "content": self.user_prompt}]
         self.context = list(self.history)
-        self.schemas = tool_schemas(sql is not None, retrieval_rounds=self.rounds is not None)
+        self.schemas = tool_schemas(sql is not None, retrieval_rounds=self.rounds is not None,
+                                    sql_only=sql is not None and search is None, legacy_finish=self.legacy_finish,
+                                    python_enabled=config.python_enabled, agent_search=supports_agent_search(search))
+        if should_finalize is not None and episode_tools is None:
+            raise ValueError("Для досрочной финализации нужны инструменты эпизода.")
+        if initial_search is not None and episode_tools is None:
+            raise ValueError("Начальный поиск требует инструментов эпизода.")
+        if followup_done is not None and (initial_search is None or config.max_steps is None):
+            raise ValueError("Для обязательного действия нужны автопоиск и ограничение числа ходов.")
+        self.followup_done = followup_done
+        self.initial_search = initial_search
+        self.has_initial_evidence = False
+        self.should_finalize = should_finalize
+        self.repetitions = RepetitionGuard() if should_finalize is not None else None
+        self.repeat_status = None
+        self.retry_search = False
+        self.episode_tools = {}
+        if episode_tools is not None:
+            if self.rounds or self.legacy_finish or sql is not None:
+                raise ValueError("Для собственных инструментов нужен режим assistant без SQL и раундов.")
+            self.episode_tools = {tool.name: tool for tool in episode_tools}
+            if not self.episode_tools or BATCH_TOOL in self.episode_tools or len(self.episode_tools) != len(episode_tools):
+                raise ValueError("Нужен непустой набор инструментов с уникальными именами.")
+            self.schemas = [
+                {"type": "function", "function": {"name": tool.name, "description": tool.description,
+                                                 "parameters": tool.params_json_schema}}
+                for tool in episode_tools
+            ]
         self.tool_names = {schema["function"]["name"] for schema in self.schemas}
         self.offered = self.tool_names
         self.trajectory: list[EpisodeStep] = []
@@ -93,16 +127,27 @@ class SdkEpisode:
         if self.rounds is not None:
             self.rounds.turns += 1
             step.retrieval_round = self.rounds.number
-            self.offered = self.rounds.tools_for_turn(self.context, final_turn=final_turn)
-            if self.ranking is not None and self.offered == {"finish"}:
+            available = self.rounds.tools_for_turn(self.context, final_turn=final_turn, legacy_finish=self.legacy_finish)
+            if "search" in available and self.config.python_enabled:
+                available.add("python")
+            if self.ranking is not None and not available.difference({"finish"}):
                 self.prepare_finalization()
-            schemas = [schema for schema in self.schemas if schema["function"]["name"] in self.offered]
-        elif self.config.finish_on_last_step and final_turn:
+            schemas = [schema for schema in self.schemas if schema["function"]["name"] in available]
+        elif ((self.config.finish_on_last_step and final_turn)
+              or self.repeat_status == "finish"
+              or (self.should_finalize is not None and self.should_finalize())):
             self.remember({"role": "user", "content": (
-                "This is the final turn. Call finish with the best answer supported by the observations. "
-                "If some evidence is missing, state that explicitly in the answer."
+                "This is the final turn. Submit the best supported result through finish using its schema."
+                if self.legacy_finish else "This is the final turn. Give your best supported answer now."
             )})
             schemas = [schema for schema in self.schemas if schema["function"]["name"] == "finish"]
+        elif self.repeat_status == "warn":
+            self.remember({"role": "user", "content": (
+                "The same actions returned the same results. Try a different query, inspect "
+                "a different passage, or answer using the evidence already gathered."
+            )})
+        self.repeat_status = None
+        self.offered = {schema["function"]["name"] for schema in schemas}
         self.trajectory.append(step)
         self.emit("model_started", max_output_tokens=step.request_max_output_tokens)
         started = perf_counter()
@@ -139,7 +184,7 @@ class SdkEpisode:
         step.response_id, step.finish_reason = response.response_id, response.finish_reason
         self.usage = self.usage.add(step.usage)
         self.remember(deepcopy(response.message))
-        self.emit("model_finished", model=step.model, usage=step.usage.model_dump(),
+        self.emit("model_finished", model=step.model, usage=step.usage.model_dump(), message=response.message,
                   duration_seconds=step.model_duration_seconds, response_id=step.response_id,
                   http_profile=step.http_profile.model_dump(mode="json") if step.http_profile else None)
 
@@ -154,13 +199,34 @@ class SdkEpisode:
                 self.pending = [ToolCall.model_validate(call) for call in response.message.get("tool_calls") or []]
             except (TypeError, ValidationError):
                 self.stop(StopReason.INFRASTRUCTURE_ERROR, "model_error", "Неверный формат вызовов инструментов.")
+        content = response.message.get("content")
+        if (not self.legacy_finish and self.state.stop_reason is None and not self.pending
+                and step.finish_reason == "stop"):
+            # Один шанс исправить преждевременный или пустой ответ. Ошибка и length остаются ошибками.
+            if self.followup_done is not None and not self.followup_done():
+                if self.offered and self.model_turns + 1 < self.config.max_steps:
+                    self.retry_search = True
+                else:
+                    self.stop(StopReason.INVALID_ACTION, "missing_followup", "Нет дополнительного свидетельства.")
+            elif (self.should_finalize is not None and self.offered and self.model_turns == 1
+                    and not (self.has_initial_evidence and isinstance(content, str) and content.strip())
+                    and (self.config.max_steps is None or self.config.max_steps >= 3)):
+                self.retry_search = True
+            elif isinstance(content, str) and content.strip():
+                answer = content.strip()
+                if self.ranking is not None:
+                    answer, self.state.selected_ids = self.ranking.parse_answer(answer, self.rounds.visible)
+                if answer:
+                    self.state.answer = [answer]
+                    self.stop(StopReason.FINISHED)
         if self.pending:
             self.finish_retries = 0
         return self.sdk_response()
 
     def sdk_response(self):
         step = self.trajectory[-1]
-        message = {"role": "assistant", "content": "Turn completed."}
+        content = self.state.answer[0] if self.state.answer and not self.legacy_finish else "Turn completed."
+        message = {"role": "assistant", "content": content}
         finish_reason = "stop"
         if self.pending:
             # SDK может выполнять инструменты одного ответа конкурентно.
@@ -188,20 +254,28 @@ class SdkEpisode:
                                result=result, duration_seconds=duration)
         self.trajectory[-1].actions.append(action)
         if model_tool:
-            self.remember({"role": "tool", "tool_call_id": call.id, "content": json.dumps(result, ensure_ascii=False)})
+            content = result.get("observation") if self.episode_tools else None
+            self.remember({"role": "tool", "tool_call_id": call.id,
+                           "content": content if isinstance(content, str) else json.dumps(result, ensure_ascii=False)})
         self.emit("tool_finished", **action.model_dump())
         return result
 
     async def execute(self, call):
+        if self.rounds is not None and self.rounds.checkpoint is not None and self.state.stop_reason is None:
+            return tool_error("round_advanced", "The next round starts after this tool batch.")
+        if self.state.stop_reason is None and call.function.name not in self.offered:
+            return invalid_action(self.state, "unavailable_tool", "This tool is unavailable on the current turn.")
+        if self.episode_tools:
+            tool = self.episode_tools.get(call.function.name)
+            if tool is None or self.state.stop_reason is not None:
+                return tool_error("unavailable_tool", "Unavailable tool.")
+            output = await tool.on_invoke_tool(None, call.function.arguments)
+            return {"observation": output}
         visible_ids = None
         if self.rounds is not None and self.state.stop_reason is None:
             name = call.function.name
-            if self.rounds.checkpoint is not None:
-                return tool_error("round_advanced", "The next round starts after this tool batch.")
-            if name not in self.offered:
-                return invalid_action(self.state, "unavailable_tool", "This tool is unavailable on the current turn.")
             if name == "search" and not self.rounds.can_search(self.context):
-                return invalid_action(self.state, "search_locked", "Save this round or submit the final ranking.")
+                return invalid_action(self.state, "search_locked", "Save this round or complete the task.")
             if name == "save_and_advance":
                 return self.rounds.save(call.function.arguments, self.state)
             visible_ids = set(self.rounds.visible)
@@ -222,6 +296,13 @@ class SdkEpisode:
                 result = await self.execute(call)
                 results.append(self.record_action(call, result, perf_counter() - self.action_started))
                 self.action_started = None
+            if self.repetitions is not None:
+                self.repeat_status = self.repetitions.observe(
+                    (call.function.name, call.function.arguments, result.get("observation", result))
+                    for call, result in zip(self.pending, results, strict=True)
+                )
+                if self.repeat_status:
+                    self.emit("repeated_tool_turn", decision=self.repeat_status)
             self.pending.clear()
             return json.dumps(results, ensure_ascii=False)
         finally:
@@ -233,6 +314,15 @@ class SdkEpisode:
         return ToolsToFinalOutputResult(is_final_output=ended, final_output="Turn completed." if ended else None)
 
     async def run(self, agent, run_config):
+        if self.initial_search is not None:
+            self.emit("episode_phase", phase="initial_search", status="started")
+            started = perf_counter()
+            result = await self.initial_search(self.task.question)
+            self.has_initial_evidence = bool(result.get("result")) and "error" not in result
+            self.remember({"role": "user", "content": json.dumps(
+                {"initial_search": result}, ensure_ascii=False, separators=(",", ":"))})
+            self.emit("episode_phase", phase="initial_search", status="complete",
+                      duration_seconds=perf_counter()-started, has_evidence=self.has_initial_evidence)
         if self.ranking is not None:
             await self.bootstrap_search()
         while self.state.stop_reason is None:
@@ -256,11 +346,19 @@ class SdkEpisode:
                 self.finish_retries = 0
                 self.emit("retrieval_round_started", retrieval_round=self.rounds.number)
                 continue
+            if self.retry_search:
+                self.retry_search = False
+                reminder = ("Use a tool to retrieve at least one additional nonempty passage before answering."
+                            if self.followup_done is not None else "Search the corpus for evidence before answering.")
+                self.remember({"role": "user", "content": reminder})
+                continue
             if self.finish_retries == self.config.max_finish_retries:
-                self.stop(StopReason.INVALID_ACTION, "missing_finish", "Модель завершила ответ без finish.")
+                self.stop(StopReason.INVALID_ACTION, "missing_finish" if self.legacy_finish else "missing_answer",
+                          "Модель не сдала результат.")
                 break
             self.finish_retries += 1
-            self.remember({"role": "user", "content": FINISH_REMINDER})
+            self.remember({"role": "user", "content": FINISH_REMINDER if self.legacy_finish else
+                           "Provide a final answer or use an available tool to gather evidence."})
 
     async def bootstrap_search(self):
         self.trajectory.append(EpisodeStep(step=0, retrieval_round=1, request_max_output_tokens=None))
@@ -283,7 +381,8 @@ class SdkEpisode:
         self.rounds.visible = {identifier: self.ranking.snippets[identifier][:snippet_limit] for identifier in ids}
         self.context = self.history[:2]
         self.remember({"role": "user", "content": json.dumps({
-            "instruction": "Call finish now. Rank up to ten of the supplied evidence IDs by support for the question.",
+            "instruction": ("Call finish now. Rank up to ten of the supplied evidence IDs by support for the question."
+                            if self.legacy_finish else "Answer the original question using the evidence below."),
             "evidence": [{"doc_id": identifier, "snippet": snippet} for identifier, snippet in self.rounds.visible.items()],
         }, ensure_ascii=False)})
 
@@ -305,11 +404,16 @@ class SdkEpisode:
         ranking_source = "model" if finished and self.ranking is not None else None
         if self.ranking is not None and reason != StopReason.INFRASTRUCTURE_ERROR:
             ranking = list(dict.fromkeys([*selected, *self.ranking.top_ids()]))[:10]
+            if not selected and not self.legacy_finish:
+                ranking_source = "retrieval_fallback"
             if ranking != selected:
                 ranking_source = "model_plus_retrieval" if selected else "retrieval_fallback"
             selected = ranking
+        if not self.legacy_finish and self.ranking is None:
+            selected = trace_document_ids(self.trajectory)
+            ranking_source = "trace_rrf" if self.search is not None else None
         return EpisodeResult(
-            schema_version="4", task_id=self.task.task_id, episode_id=self.recorder.episode_id, task=self.task,
+            schema_version="4" if self.legacy_finish else "5", task_id=self.task.task_id, episode_id=self.recorder.episode_id, task=self.task,
             config=self.config, model_metadata={**deepcopy(self.model.metadata), "framework": "openai-agents",
                                                 "framework_version": SDK_VERSION},
             selected_document_ids=selected, ranking_source=ranking_source, stop_reason=reason,
@@ -318,6 +422,7 @@ class SdkEpisode:
             invalid_actions=self.state.invalid_actions, started_at=self.recorder.started_at,
             duration_seconds=profile.wall_seconds, error=self.state.error, profile=profile,
             answer=self.state.answer if finished else None, sql_calls=self.state.sql_calls,
+            python_calls=self.state.python_calls,
             sql_enabled=self.sql is not None, prompt_revision=self.prompt_revision,
         )
 
@@ -331,12 +436,12 @@ async def dispatch_completion(_request):
 
 
 async def run_sdk_episode(task, model, search, config, *, client, sql=None, on_event=None, on_interrupted=None,
-                          reference_document_ids=None, reference_answer=None):
+                          reference_document_ids=None, reference_answer=None, episode_tools=None, should_finalize=None, initial_search=None, followup_done=None):
     if sql is not None and config.retrieval_rounds is not None:
         raise ValueError("Раунды retrieval предназначены для текстового поиска.")
     if sql is None and reference_document_ids == []:
         raise ValueError("Для Recall нужно непустое множество эталонных документов.")
-    episode = SdkEpisode(task, model, search, config, sql, on_event)
+    episode = SdkEpisode(task, model, search, config, sql, on_event, episode_tools, should_finalize, initial_search, followup_done)
     episode.emit("episode_started", model=model.metadata.get("model"), adapter=model.metadata.get("adapter"),
                  framework_version=SDK_VERSION, config=config.model_dump(mode="json"),
                  corpus_id=task.corpus_id, corpus_revision=task.corpus_revision)

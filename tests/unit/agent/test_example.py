@@ -20,7 +20,7 @@ def test_mock_example_saves_finished_episode(tmp_path):
     assert result["search_calls"] == 1
     assert result["task"]["question"] == "Какой новый срок проекта?"
     assert "search(" in completed.stdout
-    assert "finish(" in completed.stdout
+    assert "answer=" in completed.stdout
     assert "Usage:" in completed.stdout
     assert result['profile']['wall_seconds'] > 0
     assert output.with_suffix('.events.jsonl').is_file()
@@ -96,6 +96,6 @@ def test_parallel_example_saves_results_and_summary(tmp_path):
     assert summary['mean_reward'] == 1
     episodes = [json.loads(path.read_text()) for path in tmp_path.glob('rollout-*.json')]
     assert len({result['episode_id'] for result in episodes}) == 8
-    assert all(result['answer'] == ['ORD-101', 'ORD-105'] for result in episodes)
+    assert all(result['answer'] == ['ORD-101\nORD-105'] for result in episodes)
     assert all(len(result['trajectory']) == 3 for result in episodes)
     assert "Traceback" not in completed.stderr

@@ -18,7 +18,7 @@ from search_rl_env.agent import RolloutRunner, save_episode
 from search_rl_env.agent.auth import load_api_key
 from search_rl_env.agent.client import ChatCompletionsClient
 from search_rl_env.agent.mocks import MockModel
-from search_rl_env.agent.rounds import BOUNDED_RETRIEVAL_PROMPT, ROUND_PROMPT
+from search_rl_env.agent.prompts import SYSTEM_PROMPT
 from search_rl_env.contracts.types import AgentTask, EpisodeConfig, EpisodeResult, RetrievalRoundConfig
 from search_rl_env.evaluation.retrieval import (
     BENCHMARK_LANGUAGES, read_evidence, read_questions, score_retrieval, summarize_retrieval,
@@ -28,6 +28,7 @@ from search_rl_env.search.embedding_index import Bm25Search, EmbeddingSearch, bu
 from search_rl_env.search.embeddings import JINA_URL, JinaEmbeddings
 from search_rl_env.search.local import digest_file, joined_thread
 from search_rl_env.search.reference import ReferenceSearch
+from search_rl_env.search.agent_search_profile import load_profile, open_agent_search
 from search_rl_env.search.server import SearchStore, build_snapshot
 from search_rl_env.search.snippets import SnippetTokenSearch
 
@@ -55,6 +56,9 @@ async def build(args):
 
 
 async def open_search(stack, args):
+    if args.agent_search_snapshot is not None:
+        http = await stack.enter_async_context(httpx.AsyncClient(timeout=180, trust_env=False))
+        return await joined_thread(open_agent_search, args.agent_search_snapshot, load_profile(args.search_profile), http)
     if args.reference_url is not None:
         manifest = json.loads(args.reference_manifest.read_text(encoding="utf-8"))
         http = await stack.enter_async_context(httpx.AsyncClient(timeout=120))
@@ -120,13 +124,13 @@ async def run(args):
             snippet_chars = 2000
         model = await open_model(stack, args)
         config = EpisodeConfig(
-            system_prompt=BOUNDED_RETRIEVAL_PROMPT if bounded else ROUND_PROMPT,
             retrieval_rounds=RetrievalRoundConfig(
                 max_rounds=args.rounds, preserve_ranking=bounded,
                 final_snippet_chars=None if snippet_tokens is not None else 1000,
             ),
             max_steps=max_steps, max_tokens_per_step=max_tokens,
             max_finish_retries=2, seed=args.seed, search_limit=args.search_limit,
+            max_search_queries=args.max_search_queries,
             max_snippet_chars=snippet_chars, rollout_timeout_seconds=900.0,
         )
         tasks = [
@@ -140,7 +144,8 @@ async def run(args):
             "version": 1, "status": "running", "benchmark": args.benchmark,
             "protocol": "closed-retrieval", "questions_sha256": digest_file(args.questions), "dataset_revision": args.dataset_revision,
             "task_ids": list(selected), "episodes": episode_paths, "code": code_revision(), "search": identity,
-            "config": config.model_dump(mode="json"), "model": model.metadata,
+            "config": config.model_dump(mode="json"), "system_prompt": config.system_prompt or SYSTEM_PROMPT,
+            "model": model.metadata,
             **({"search_observation": observation} if observation else {}),
             "concurrency": args.concurrency, "direct": args.direct, "question_offset": args.offset,
         }
@@ -219,6 +224,9 @@ def main():
     index = runner.add_mutually_exclusive_group(required=True)
     index.add_argument("--bm25", type=Path)
     index.add_argument("--reference-url")
+    index.add_argument("--agent-search-snapshot", type=Path)
+    runner.add_argument("--search-profile", type=Path)
+    runner.add_argument("--max-search-queries", type=int)
     runner.add_argument("--reference-manifest", type=Path)
     runner.add_argument("--faiss", type=Path)
     runner.add_argument("--embeddings-url", default=JINA_URL)
@@ -268,8 +276,15 @@ def main():
         if args.search_snippet_tokens is not None and args.search_snippet_tokens < 1:
             runner.error("search-snippet-tokens должен быть положительным.")
         qwen = (args.model_id or "").casefold() == QWEN_CHAT_MODEL
-        if qwen and args.retrieval_policy == "bounded" and args.search_snippet_tokens is None and args.search_snippet_chars is None:
+        if (qwen and args.agent_search_snapshot is None and args.retrieval_policy == "bounded"
+                and args.search_snippet_tokens is None and args.search_snippet_chars is None):
             args.search_snippet_tokens = DEFAULT_SEARCH_SNIPPET_TOKENS
+        if args.agent_search_snapshot is not None and args.search_snippet_tokens is not None:
+            runner.error("Локальная агентная тула пока поддерживает символьный лимит.")
+        if args.search_profile is not None and args.agent_search_snapshot is None:
+            runner.error("--search-profile требует --agent-search-snapshot.")
+        if args.max_search_queries is not None and (args.agent_search_snapshot is None or args.max_search_queries < 1):
+            runner.error("--max-search-queries требует локальный агентный снимок и положительный лимит.")
         if args.search_tokenizer is not None and args.search_snippet_tokens is None:
             runner.error("search-tokenizer требует активного ограничения в токенах.")
         if args.search_snippet_tokens is not None and args.search_tokenizer is None and not qwen:

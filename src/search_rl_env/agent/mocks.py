@@ -27,6 +27,11 @@ class MockModel:
     def metadata(self) -> dict[str, Any]:
         return {"adapter": "mock", "model": "search-then-finish-v1"}
 
+    def final_message(self, text):
+        return ModelResponse(message={"role": "assistant", "content": text}, finish_reason="stop",
+                             usage=Usage(prompt_tokens=0, completion_tokens=1, total_tokens=1, cost=0.0),
+                             model=self.metadata["model"])
+
     async def complete(
         self,
         messages: list[dict[str, Any]],
@@ -36,11 +41,17 @@ class MockModel:
         seed: int | None,
     ) -> ModelResponse:
         results = [json.loads(message["content"]) for message in messages if message["role"] == "tool"]
+        if not tools and not results:
+            last = messages[-1]["content"]
+            evidence = json.loads(last).get("evidence", []) if last.startswith("{") else []
+            return self.final_message(evidence[0]["snippet"] if evidence else "Недостаточно данных.")
         if not results:
             task = json.loads(messages[1]["content"])
             name, arguments = "search", {"query": task["question"]}
         else:
             hits = [hit for result in results for hit in result.get("hits", [])]
+            if not any(t["function"]["name"] == "finish" for t in tools):
+                return self.final_message(hits[0]["snippet"] if hits else "Недостаточно данных.")
             ids = list(dict.fromkeys(hit["doc_id"] for hit in hits))
             name, arguments = "finish", {"document_ids": ids}
         return ModelResponse(
@@ -71,6 +82,8 @@ class MockSqlRagModel(MockModel):
             column = table['columns'].index('order_id')
             answer = [row[column] for row in table['rows']]
             hits = [hit for result in results for hit in result.get('hits', [])]
+            if not any(t["function"]["name"] == "finish" for t in tools):
+                return self.final_message("\n".join(answer) or "Подходящих заказов нет.")
             name = 'finish'
             arguments = {'answer': answer, 'document_ids': [hits[0]['doc_id']] if hits else []}
         elif results:

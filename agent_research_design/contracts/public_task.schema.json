@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "title": "Public task specification",
+  "description": "The only task object that may be serialized into actor inputs. Cross-field invariants require separate validators.",
+  "properties": {
+    "schema_version": {
+      "const": "0.1"
+    },
+    "task_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 180
+    },
+    "world_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 180
+    },
+    "world_manifest_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "question": {
+      "type": "string",
+      "minLength": 10
+    },
+    "language": {
+      "type": "string",
+      "enum": [
+        "en",
+        "ru"
+      ]
+    },
+    "tool_contract_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "allowed_tool_names": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 180
+      },
+      "minItems": 1,
+      "uniqueItems": true
+    },
+    "answer_mode": {
+      "enum": [
+        "natural_language",
+        "sql",
+        "structured_answer"
+      ]
+    },
+    "limits": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "max_tool_calls": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "max_output_tokens": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "wall_time_seconds": {
+          "type": "integer",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "max_tool_calls",
+        "max_output_tokens",
+        "wall_time_seconds"
+      ]
+    }
+  },
+  "required": [
+    "schema_version",
+    "task_id",
+    "world_id",
+    "world_manifest_sha256",
+    "question",
+    "language",
+    "tool_contract_sha256",
+    "allowed_tool_names",
+    "answer_mode",
+    "limits"
+  ]
+}
