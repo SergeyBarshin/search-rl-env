@@ -10,8 +10,8 @@ NAMES = {'browse': 'BrowseComp-Plus', 'trust': 'TRuST', 'hotpot': 'HotpotQA'}
 DEST = ROOT / 'server_comparison'
 
 
-def compare():
-    free, follow = map(load_arm, ARMS)
+def compare(arms=ARMS):
+    free, follow = map(load_arm, arms)
     if set(free) != set(follow) or len(free) != 200:
         raise ValueError('Ожидалось 200 пар')
     rows, stats = [], []
@@ -21,15 +21,19 @@ def compare():
             raise ValueError(key)
         case = dict(benchmark=key[0],task_id=key[3])
         initial = []
-        for label, item in zip(ARMS, (a,b), strict=True):
+        for label, item in zip(arms, (a,b), strict=True):
             trace = run.load(Path(item['trace']))['trace']
-            op,tool = trace['events'][:2]
-            if op['origin'] != 'initial_search' or op['error'] or not op['rows']:
-                raise ValueError(item['trace'])
-            initial.append(tool['observation'])
+            if label == 'server_plain':
+                if any(e.get('origin')=='initial_search' for e in trace['events']):
+                    raise ValueError('Автопоиск в контроле')
+            else:
+                op,tool = trace['events'][:2]
+                if op['origin'] != 'initial_search' or op['error'] or not op['rows']:
+                    raise ValueError(item['trace'])
+                initial.append(tool['observation'])
             for metric in ('semantic','recall','shown_recall','status','llm_calls','trace','error'):
                 case[f'{label}_{metric}'] = item[metric]
-        if initial[0] != initial[1]:
+        if len(set(initial)) != 1:
             raise ValueError(f'Разная начальная выдача {key}')
         rows.append(case)
     for name in NAMES:

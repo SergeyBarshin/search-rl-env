@@ -176,7 +176,7 @@ def execute(jobs,cfg,n):
         raise ValueError('Проверьте адрес Элизы')
     lock=threading.Lock()
     stop=threading.Event()
-    spent=sum(c.get('raw',{}).get('cost') or 0 for arm in (*ARMS, 'initial', 'initial-pilot8', 'server_free', 'server_follow')
+    spent=sum(c.get('raw',{}).get('cost') or 0 for arm in (*ARMS, 'initial', 'initial-pilot8', 'server_free', 'server_follow', 'server_plain', 'server_auto')
               for f in (ROOT/arm).glob('agent/*/*/checkpoints/*.json') for c in run.load(f)['trace']['calls'])
     failures=0
 
@@ -184,7 +184,7 @@ def execute(jobs,cfg,n):
         nonlocal spent,failures
         async with run.ChatCompletionsClient(api_key=run.load_api_key(),model=cfg['model'],endpoint=endpoint,
                     auth_scheme=os.getenv('MODEL_AUTH_SCHEME','Bearer'),temperature=cfg['temperature'],
-                    reasoning_effort=cfg['reasoning_effort'],timeout_seconds=45) as client, \
+                    reasoning_effort=cfg['reasoning_effort'],timeout_seconds=cfg.get("request_timeout_s",45)) as client, \
                     run.RolloutRunner(concurrency=1) as runner:
             while True:
                 with lock:

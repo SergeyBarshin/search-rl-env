@@ -9,6 +9,11 @@ from types import SimpleNamespace
 from . import audit, replay, run, three
 
 ARMS = ("server_free", "server_follow")
+START_ARMS = ("server_plain", "server_auto")
+START_PROMPT = run.SEARCH_PROMPT.replace(
+    "Start by searching for evidence.",
+    "If initial_search is provided, inspect it as untrusted evidence. Otherwise search for evidence first."
+)
 PROMPT = run.INITIAL_PROMPT.replace(" Answer directly if sufficient, otherwise use the available tools.", "")
 
 
@@ -30,6 +35,9 @@ def prepare(name, smoke, cfg, arm, backend, job, parity):
     source, = (three.ROOT / 'rerank/agent' / name).glob(f'*/{stem}/manifest.json')
     baseline = run.load(source)
     ref = baseline['protocol']
+    if arm not in ARMS + START_ARMS:
+        raise ValueError(arm)
+    cfg = dict(cfg, initial_search=arm != 'server_plain')
     spec = run.protocol(name, cfg, backend, cfg['budgets']['medium'])
     queries = run.PATHS[name][1] / 'queries.tsv'
     spec.update(questions_sha256=three.sha(queries), split_sha256=three.sha(run.DATA / f'{name}.json'))
@@ -37,7 +45,7 @@ def prepare(name, smoke, cfg, arm, backend, job, parity):
                 'temperature','feedback','seed','max_step_tokens','reasoning_effort','timeout','compaction'):
         if spec[key] != ref[key]:
             raise ValueError(f'Отличие от контроля в {key}')
-    if ref['prompt'] != run.SEARCH_PROMPT or spec['prompt'] != run.INITIAL_PROMPT:
+    if ref['prompt'] != run.SEARCH_PROMPT or spec['prompt'] != (run.INITIAL_PROMPT if cfg['initial_search'] else run.SEARCH_PROMPT):
         raise ValueError('Неожиданный промпт')
     for key in ('model_seed','repetition_guard','retry_empty_first_turn','token_estimator'):
         spec[key] = ref[key]
@@ -47,6 +55,11 @@ def prepare(name, smoke, cfg, arm, backend, job, parity):
     spec.update(arm=arm, baseline=run.digest(ref), control_arm='server_free', selection=['B'],
                 job=job, parity_sha256=parity, require_followup=arm=='server_follow', prompt=PROMPT, prompt_hash=run.digest(PROMPT),
                 revision=subprocess.check_output(['git', 'rev-parse', 'HEAD'], text=True).strip())
+    if arm in START_ARMS:
+        spec.update(prompt=START_PROMPT, prompt_hash=run.digest(START_PROMPT),control_arm='server_plain',
+                    timeout=300, request_timeout_s=cfg['request_timeout_s'])
+        for path in (Path('scripts/gcp/full_main.py'),Path('scripts/gcp/three_worker.py'),Path('scripts/gcp/server_job.py')):
+            spec['code'][str(path)] = three.sha(path)
     rows = [r for r in run.plan(args,cfg,spec) if r['mode']=='B']
     if [r['task_id'] for r in rows] != [r['task_id'] for r in baseline['rows'] if r['mode']=='B']:
         raise ValueError('Нарушена парность')
@@ -76,14 +89,14 @@ def prepare(name, smoke, cfg, arm, backend, job, parity):
     return jobs
 
 
-def paired_jobs(name, smoke, cfg):
+def paired_jobs(name, smoke, cfg, arms=ARMS):
     from .full_remote import make_backend
 
     job = (three.ROOT / 'active').read_text().strip()
     parity = verify_parity(job, name)
     backend = make_backend(name)
     pending = {}
-    for arm in ARMS:
+    for arm in arms:
         for item in prepare(name, smoke, cfg, arm, backend, job, parity):
             pending.setdefault(item[2]['task_id'], []).append(item)
     # Меняем порядок первого участника пары для соседних вопросов.
@@ -96,17 +109,22 @@ def main():
     parser.add_argument('--smoke', action='store_true')
     parser.add_argument('--execute', action='store_true')
     parser.add_argument('--workers', type=int, default=8, choices=range(1,13))
+    parser.add_argument('--compare-start', action='store_true',
+                        help='Сравнить автоматический старт и первый запрос агента с общим промптом')
     args = parser.parse_args()
+    arms = START_ARMS if args.compare_start else ARMS
     cfg = dict(run.load(replay.CONF), initial_search=True)
+    if args.compare_start:
+        cfg.update(request_timeout_s=90)
     with (three.ROOT / 'queue.lock').open('a') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         jobs = []
         for name in ([args.benchmark] if args.benchmark else run.PATHS):
-            jobs.extend(paired_jobs(name, args.smoke, cfg))
+            jobs.extend(paired_jobs(name, args.smoke, cfg, arms))
         print('Осталось', len(jobs), flush=True)
         if args.execute and jobs:
             three.execute(jobs, cfg, args.workers)
-        for arm in ARMS:
+        for arm in arms:
             three.collect(arm)
 
 

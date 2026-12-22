@@ -65,3 +65,20 @@ async def test_followup_gate(tmp_path, monkeypatch, required, document, expected
     else:
         assert row["llm_calls"] == 1
         assert "missing_followup" in audit.validate(result, dict(spec, require_followup=True))
+
+
+def test_start_conditions(monkeypatch, tmp_path):
+    import sys
+    calls = []
+
+    def queue(name, smoke, cfg, arms):
+        calls.append((name,smoke,cfg['request_timeout_s'],arms))
+        return []
+
+    monkeypatch.setattr(server_pair.three,'ROOT',tmp_path)
+    monkeypatch.setattr(server_pair,'paired_jobs',queue)
+    monkeypatch.setattr(server_pair.three,'collect',lambda arm: None)
+    monkeypatch.setattr(sys,'argv',['server_pair','--compare-start','--benchmark','trust'])
+    server_pair.main()
+    assert calls == [('trust',False,90,('server_plain','server_auto'))]
+    assert 'If initial_search is provided' in server_pair.START_PROMPT
