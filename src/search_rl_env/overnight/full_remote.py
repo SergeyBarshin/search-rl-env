@@ -16,7 +16,8 @@ class FullBackend:
     defaults = Backend.defaults
     ranges = Backend.ranges
 
-    def __init__(self, api, manifest):
+    def __init__(self, api, manifest, *, lexical=False):
+        self.kind = "bm25" if lexical else "search"
         self.api = api
         self.manifest = manifest
         self._stats = threading.local()
@@ -39,16 +40,18 @@ class FullBackend:
                 if (row["rank"] != rank or not isinstance(row["document_id"], str)
                         or not isinstance(row["text"], str) or len(row["text"]) > params["chars"]):
                     raise ValueError("Нарушен формат выдачи")
-                if kind == "search" and not row["chunk_id"]:
+                if kind == self.kind and not row["chunk_id"]:
                     raise ValueError("Нет ID фрагмента")
                 if kind == "open" and row["document_id"] != params["document_id"]:
                     raise ValueError("Открыт другой документ")
                 if kind == "find" and row["document_id"] not in params["document_ids"]:
                     raise ValueError("Найден посторонний документ")
-            if kind == "search":
+            if kind == self.kind:
                 stats = dict(result["stats"], remote_s=time.monotonic()-start)
                 if not 0 <= stats["rerank_candidates"] <= min(25, params["candidates"]) or stats["rerank_s"] < 0:
                     raise ValueError("Некорректная статистика реранкера")
+                if kind == "bm25" and (stats["rerank_candidates"] or stats["rerank_s"] or stats["dense_s"]):
+                    raise ValueError("Для BM25 вызваны модели")
                 if not hasattr(self._stats, "events"):
                     self._stats.events = []
                 self._stats.events.append(stats)
@@ -58,7 +61,7 @@ class FullBackend:
             raise three.Unavailable(three._STATE.failure) from exc
 
     def search(self, query, *, top_k, chars, candidates):
-        return self._call("search", query, top_k=top_k, chars=chars, candidates=candidates)
+        return self._call(self.kind, query, top_k=top_k, chars=chars, candidates=candidates)
 
     def open(self, document_id, offset, *, chars):
         return self._call("open", "", document_id=document_id, offset=offset, chars=chars)
@@ -67,11 +70,11 @@ class FullBackend:
         return self._call("find", query, document_ids=document_ids, top_k=top_k, chars=chars)
 
 
-def reference(name):
-    return three.ROOT / "direct" / name / "rerank"
+def reference(name, lexical=False):
+    return three.ROOT / "direct" / name / ("bm25" if lexical else "rerank")
 
 
-def make_backend(name):
+def make_backend(name, lexical=False):
     api = three.Remote(name)
     api.verify()
     source = run.load(reference(name) / "manifest.json")
@@ -80,7 +83,16 @@ def make_backend(name):
             or index["dense"]["input_sha256"] != api.digest
             or source["defaults"] != FullBackend.defaults):
         raise ValueError("Сервер несовместим с контрольным запуском")
-    return FullBackend(api, index)
+    if lexical:
+        baseline = run.load(reference(name, True) / "manifest.json")
+        expected = {k: v for k, v in index.items()
+                    if k not in {"dense", "channel_depth", "rerank_depth", "rrf_constant"}}
+        expected.update(retrieval="bm25", reranker=None)
+        if (baseline["arm"] != "bm25" or baseline["index"] != expected
+                or any(baseline[k] != source[k] for k in ("benchmark", "defaults", "tasks", "questions_sha256"))):
+            raise ValueError("Снимок BM25 не совпадает с сервером")
+        index = baseline["index"]
+    return FullBackend(api, index, lexical=lexical)
 
 
 def compare_task(backend, local, question, raw):
@@ -115,11 +127,13 @@ def compare_task(backend, local, question, raw):
     return record
 
 
-def check(name, workers):
-    backend = make_backend(name)
+def check(name, workers, lexical=False):
+    backend = make_backend(name, lexical=lexical)
+    base = reference(name, lexical)
+    filename = f"{name}-bm25.json" if lexical else f"{name}.json"
     job = backend.api.prefix.split("/")[-1]
-    output = three.ROOT / "parity" / job / f"{name}.json"
-    manifest = run.load(reference(name) / "manifest.json")
+    output = three.ROOT / "parity" / job / filename
+    manifest = run.load(base / "manifest.json")
     n = 100 if name == "hotpot" else 50
     tasks = run.load(run.DATA / f"{name}.json")["evaluation"][:n]
     snapshot, folder = run.PATHS[name]
@@ -134,10 +148,12 @@ def check(name, workers):
         raise ValueError("Локальная ревизия не совпала")
     report = dict(benchmark=name, job=job, input_sha256=backend.api.digest,
                   code_sha256=three.sha(Path(__file__)), passed=False, rows=[])
+    if lexical:
+        report["arm"] = "bm25"
     run.write(output, report)
 
     def compare(task):
-        path = reference(name) / "checkpoints" / f"{run.digest(task)}.json"
+        path = base / "checkpoints" / f"{run.digest(task)}.json"
         raw = run.load(path)
         if raw["task_id"] != task or "evidence" in raw or "gold" in raw:
             raise ValueError("Ожидался исходный checkpoint без оценок")
@@ -162,8 +178,10 @@ def main():
     parser.add_argument("--benchmark", choices=run.PATHS)
     parser.add_argument("--workers", type=int, default=4, choices=range(1, 13))
     parser.add_argument("--execute", action="store_true", required=True)
+    parser.add_argument("--lexical", action="store_true", help="Сверить только BM25")
     args = parser.parse_args()
-    checks = [check(name, args.workers) for name in ([args.benchmark] if args.benchmark else run.PATHS)]
+    default = ("trust", "hotpot") if args.lexical else run.PATHS
+    checks = [check(name, args.workers, args.lexical) for name in ([args.benchmark] if args.benchmark else default)]
     if not all(checks):
         raise SystemExit("Есть расхождения с контрольным поиском")
 

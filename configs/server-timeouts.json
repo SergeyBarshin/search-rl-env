@@ -1,0 +1,4 @@
+{
+  "request_timeout_s": 120,
+  "episode_timeout_s": 900
+}

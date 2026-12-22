@@ -176,7 +176,7 @@ def execute(jobs,cfg,n):
         raise ValueError('Проверьте адрес Элизы')
     lock=threading.Lock()
     stop=threading.Event()
-    spent=sum(c.get('raw',{}).get('cost') or 0 for arm in (*ARMS, 'initial', 'initial-pilot8', 'server_free', 'server_follow', 'server_plain', 'server_auto')
+    spent=sum(c.get('raw',{}).get('cost') or 0 for arm in (*ARMS, 'initial', 'initial-pilot8', 'server_free', 'server_follow', 'server_plain', 'server_auto', 'held_bm25', 'held_rerank')
               for f in (ROOT/arm).glob('agent/*/*/checkpoints/*.json') for c in run.load(f)['trace']['calls'])
     failures=0
 

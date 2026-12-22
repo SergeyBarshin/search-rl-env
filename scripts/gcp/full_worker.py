@@ -108,9 +108,23 @@ class Corpus:
         start = time.monotonic()
         logits = dict(zip(order,rank(query,texts),strict=True))
         stats['rerank_s'] = time.monotonic()-start
+        order = sorted(order, key=lambda i:(-logits[i], rows[i][0]))
+        return self.hits((rows[i] for i in order), top_k, chars)
+
+    def bm25(self, query, stats, *, top_k, chars, candidates):
+        if not 1 <= top_k <= candidates <= 100 or chars < 1:
+            raise ValueError('Размер выдачи')
+        start = time.monotonic()
+        # Отсечение по фрагментам предшествует дедупликации документов, как в Backend.
+        order = self.lexical(query)[:candidates]
+        result = self.hits((self.row(i) for i in order), top_k, chars)
+        stats['bm25_s'] = time.monotonic()-start
+        return result
+
+    @staticmethod
+    def hits(rows, top_k, chars):
         result, seen = [], set()
-        for i in sorted(order, key=lambda i:(-logits[i], rows[i][0])):
-            key, doc, title, _, offset, _, text = rows[i]
+        for key, doc, title, _, offset, _, text in rows:
             if doc not in seen:
                 seen.add(doc)
                 result.append(dict(chunk_id=key,document_id=doc,title=title,offset=offset,
@@ -125,6 +139,8 @@ class Corpus:
         rows = []
         if action == 'search':
             rows = self.search(query,dense,rank,stats,**args)
+        elif action == 'bm25':
+            rows = self.bm25(query, stats, **args)
         elif action == 'open':
             doc, offset = args['document_id'], args['offset']
             text = self.document(doc)
